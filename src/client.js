@@ -1,7 +1,7 @@
 import { createSend } from './core/send.js';
 
-export async function init(client) {
-    return createSend(client, 'client');
+export async function init() {
+    return createSend(window.CoCreate, 'client');
 }
 
 const Send = { init };
