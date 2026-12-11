@@ -31,14 +31,16 @@ function hasSocketCapability(runtime, destination) {
     return available(socket?.send) || available(socket?.client?.send);
 }
 
-function selectTransport(payload, runtime, destination) {
+function selectTransport(payload, runtime, destination, environment = 'server') {
     const configured = preferredTransport(payload, runtime);
     const externalCluster = destination && String(destination.clusterId ?? '') !==
         String(runtime.clusterId ?? runtime.cluster_id ?? '');
     const preferred = externalCluster ? 'http' : configured;
     const available = {
         socket: hasSocketCapability(runtime, destination),
-        http: typeof runtime.fetch === 'function'
+        http: environment === 'client'
+            ? typeof globalThis.fetch === 'function'
+            : typeof runtime.fetch === 'function'
     };
     if (available[preferred]) return preferred;
     const fallback = preferred === 'socket' ? 'http' : 'socket';
@@ -118,8 +120,11 @@ async function readResponse(response) {
 }
 
 async function sendHttp(runtime, payload, environment, endpoint) {
-    if (typeof runtime.fetch !== 'function') {
-        throw new Error('HTTP transport requires the injected runtime.fetch capability.');
+    const fetch = environment === 'client'
+        ? globalThis.fetch?.bind(globalThis)
+        : runtime.fetch?.bind(runtime);
+    if (typeof fetch !== 'function') {
+        throw new Error('HTTP transport requires an available Fetch capability.');
     }
     const headers = {
         Accept: 'application/json',
@@ -135,7 +140,7 @@ async function sendHttp(runtime, payload, environment, endpoint) {
     delete requestPayload.transport;
     delete requestPayload._sendRoute;
 
-    const response = await runtime.fetch.call(runtime, endpoint || httpEndpoint(runtime, payload, environment), {
+    const response = await fetch(endpoint || httpEndpoint(runtime, payload, environment), {
         method: 'POST',
         headers,
         body: JSON.stringify(requestPayload)
@@ -313,7 +318,7 @@ export function createSend(runtime, environment) {
             return dispatchSocket(runtime, prepared, { options });
         }
 
-        const transport = selectTransport(prepared, runtime);
+        const transport = selectTransport(prepared, runtime, undefined, environment);
         return environment === 'server'
             ? sendServer(runtime, prepared, transport, options)
             : sendClient(runtime, prepared, transport, options);
