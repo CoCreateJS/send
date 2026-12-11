@@ -23,15 +23,18 @@ function preferredTransport(payload, runtime) {
     return transport;
 }
 
-function hasSocketCapability(runtime) {
-    return [runtime.socket?.send, runtime.socket?.client?.send].some(send =>
-        typeof send === 'function' && !send[sendDispatcher]);
+function hasSocketCapability(runtime, destination) {
+    const socket = runtime.socket;
+    const available = send => typeof send === 'function' && !send[sendDispatcher];
+    if (destination?.local === true) return available(socket?.send);
+    if (destination?.local === false) return available(socket?.client?.send);
+    return available(socket?.send) || available(socket?.client?.send);
 }
 
-function selectTransport(payload, runtime) {
+function selectTransport(payload, runtime, destination) {
     const preferred = preferredTransport(payload, runtime);
     const available = {
-        socket: hasSocketCapability(runtime),
+        socket: hasSocketCapability(runtime, destination),
         http: typeof runtime.fetch === 'function'
     };
     if (available[preferred]) return preferred;
@@ -264,15 +267,16 @@ async function sendServer(runtime, payload, transport, options) {
 
     const responses = [];
     for (const destination of destinations) {
-        const endpoint = resolveEndpoint(runtime, payload, destination, transport);
-        const routed = routePayload(payload, runtime, destination, endpoint, transport);
+        const deliveryTransport = selectTransport(payload, runtime, destination);
+        const endpoint = resolveEndpoint(runtime, payload, destination, deliveryTransport);
+        const routed = routePayload(payload, runtime, destination, endpoint, deliveryTransport);
         let response;
-        if (destination.local && transport === 'socket') {
+        if (destination.local && deliveryTransport === 'socket') {
             response = await dispatchSocket(runtime, routed, {
                 response: payload.response === true,
                 options
             });
-        } else if (transport === 'http') {
+        } else if (deliveryTransport === 'http') {
             response = await sendHttp(runtime, routed, 'server', endpoint.httpUrl);
         } else {
             response = await dispatchSocket(runtime, routed, {
