@@ -258,9 +258,7 @@ async function sendServer(runtime, payload, transport, options) {
         });
     }
 
-    const destinations = await resolveDestinations(runtime, payload, {
-        direct: transport === 'http'
-    });
+    const destinations = await resolveDestinations(runtime, payload, { direct: true });
     if (!destinations.length) {
         throw new Error('No eligible Send destinations matched the routing selectors.');
     }
