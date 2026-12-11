@@ -7,13 +7,6 @@ import {
 const socketDispatch = Symbol.for('@cocreate/send.socketDispatch');
 const sendDispatcher = Symbol.for('@cocreate/send.dispatcher');
 const transports = new Set(['socket', 'http']);
-const socketOnlyExecutes = new Set([
-    'socket.session.invalidate',
-    'organization.balance',
-    'organization.evicted',
-    'crdt',
-    'cursor'
-]);
 
 function configValue(runtime, key) {
     const config = runtime.config;
@@ -21,22 +14,42 @@ function configValue(runtime, key) {
     return typeof config?.get === 'function' ? config.get(key) : undefined;
 }
 
-function selectTransport(payload, runtime) {
-    const transport = payload.transport ?? runtime.transport ??
-        configValue(runtime, 'transport') ?? 'socket';
+function preferredTransport(payload, runtime) {
+    const transport = payload.transport ?? configValue(runtime, 'transport') ??
+        runtime.transport ?? 'socket';
     if (!transports.has(transport)) {
         throw new TypeError(`Unsupported Send transport '${transport}'. Expected 'socket' or 'http'.`);
     }
     return transport;
 }
 
+function hasSocketCapability(runtime) {
+    return [runtime.socket?.send, runtime.socket?.client?.send].some(send =>
+        typeof send === 'function' && !send[sendDispatcher]);
+}
+
+function selectTransport(payload, runtime) {
+    const preferred = preferredTransport(payload, runtime);
+    const available = {
+        socket: hasSocketCapability(runtime),
+        http: typeof runtime.fetch === 'function'
+    };
+    if (available[preferred]) return preferred;
+    const fallback = preferred === 'socket' ? 'http' : 'socket';
+    if (available[fallback]) return fallback;
+    throw new Error('Send requires an available runtime.socket.send, runtime.socket.client.send, or runtime.fetch capability.');
+}
+
 function getSocketSender(runtime, outbound = false) {
     const socket = runtime.socket;
-    if (outbound && typeof socket?.client?.send === 'function') {
+    if (outbound && typeof socket?.client?.send === 'function' &&
+        !socket.client.send[sendDispatcher]) {
         return { owner: socket.client, send: socket.client.send };
     }
-    if (typeof socket?.send === 'function') return { owner: socket, send: socket.send };
-    if (typeof socket?.client?.send === 'function') {
+    if (typeof socket?.send === 'function' && !socket.send[sendDispatcher]) {
+        return { owner: socket, send: socket.send };
+    }
+    if (typeof socket?.client?.send === 'function' && !socket.client.send[sendDispatcher]) {
         return { owner: socket.client, send: socket.client.send };
     }
     throw new Error('Socket transport requires runtime.socket.send or runtime.socket.client.send.');
@@ -208,7 +221,7 @@ async function preparePayload(runtime, payload, environment) {
     if (prepared.clientId == null && socket?.clientId != null) prepared.clientId = socket.clientId;
     if (prepared.userId == null && socket?.userId != null) prepared.userId = socket.userId;
     if (prepared.apiKey == null && socket?.apiKey != null) prepared.apiKey = socket.apiKey;
-    if (prepared.host == null && (socket?.host || runtime.host)) prepared.host = socket.host || runtime.host;
+    if (prepared.host == null && (socket?.host || runtime.host)) prepared.host = socket?.host || runtime.host;
     return prepared;
 }
 
@@ -304,9 +317,7 @@ export function createSend(runtime, environment) {
             return dispatchSocket(runtime, prepared, { options });
         }
 
-        const transport = socketOnlyExecutes.has(prepared.execute)
-            ? 'socket'
-            : selectTransport(prepared, runtime);
+        const transport = selectTransport(prepared, runtime);
         return environment === 'server'
             ? sendServer(runtime, prepared, transport, options)
             : sendClient(runtime, prepared, transport, options);

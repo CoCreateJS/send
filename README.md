@@ -7,9 +7,10 @@ does not access a browser global namespace.
 
 ```js
 import Send from '@cocreate/send';
+import { init } from '@cocreate/send';
 
 server.send = await Send.init(server);
-client.send = await Send.init(client);
+client.send = await init(client);
 
 await server.send({ execute: 'db.object.read' });
 await client.send({ execute: 'db.object.read' });
@@ -27,9 +28,12 @@ await client.send({
 });
 ```
 
-Selection precedence is `payload.transport`, `runtime.transport` or
-`runtime.config.transport` (including `runtime.config.get('transport')`), then
-`'socket'`. Only `'socket'` and `'http'` are currently supported.
+Selection precedence is `payload.transport`, `runtime.config.transport`
+(including `runtime.config.get('transport')`), the legacy `runtime.transport`
+configuration value, then `'socket'`. Only `'socket'` and `'http'` are currently
+supported. A preferred transport is used when available; otherwise Send checks
+the other transport before delivery. It does not retry through another
+transport after a delivery attempt fails.
 
 Server-side Send resolves cluster, server, worker, client and awareness targets
 from the injected DB and Socket capabilities, then delegates local WebSocket
@@ -61,9 +65,9 @@ Until then, client requests that need a specific HTTP destination must provide
 a host resolving to that destination. DNS affinity, Socket connection
 management and native Fetch behavior remain outside Send.
 
-Install and initialize Fetch and Socket on the runtime separately when the
-selected transport needs them. This package does not modify existing consumers
-or runtime repositories.
+Provide Socket, Fetch, or both as runtime capabilities. Send resolves the
+capabilities at each call, so they may become available after initialization.
+This package does not modify existing consumers or runtime repositories.
 
 ## Development
 
