@@ -131,7 +131,16 @@ async function sendHttp(runtime, payload, environment, endpoint) {
         'Content-Type': 'application/json'
     };
     if (payload.token) headers.Authorization = `Bearer ${payload.token}`;
-    if (payload.apiKey) headers['X-API-Key'] = payload.apiKey;
+    const url = endpoint || httpEndpoint(runtime, payload, environment);
+    let apiKey = payload.apiKey;
+    if (!apiKey && environment === 'server' && runtime.apiKey && runtime.host &&
+        payload.organizationId === runtime.organizationId) {
+        const base = new URL(/^[a-z]+:\/\//i.test(runtime.host) ? runtime.host : `https://${runtime.host}`);
+        const target = new URL(url);
+        if (target.protocol === 'https:' && (target.hostname === base.hostname ||
+            target.hostname.endsWith('.' + base.hostname))) apiKey = runtime.apiKey;
+    }
+    if (apiKey) headers['X-API-Key'] = apiKey;
     if (payload.clientId) headers['X-CoCreate-Client-ID'] = payload.clientId;
 
     const requestPayload = { ...payload };
@@ -140,7 +149,8 @@ async function sendHttp(runtime, payload, environment, endpoint) {
     delete requestPayload.transport;
     delete requestPayload._sendRoute;
 
-    const response = await fetch(endpoint || httpEndpoint(runtime, payload, environment), {
+    const response = await fetch(url, {
+        ...(apiKey && environment === 'server' ? { redirect: 'error' } : {}),
         method: 'POST',
         headers,
         body: JSON.stringify(requestPayload)
@@ -222,7 +232,7 @@ async function preparePayload(runtime, payload, environment) {
     }
     if (prepared.clientId == null && socket?.clientId != null) prepared.clientId = socket.clientId;
     if (prepared.userId == null && socket?.userId != null) prepared.userId = socket.userId;
-    if (prepared.apiKey == null && socket?.apiKey != null) prepared.apiKey = socket.apiKey;
+    if (environment === 'client' && prepared.apiKey == null && socket?.apiKey != null) prepared.apiKey = socket.apiKey;
     if (prepared.host == null && (socket?.host || runtime.host)) prepared.host = socket?.host || runtime.host;
     return prepared;
 }
