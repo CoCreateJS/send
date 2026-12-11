@@ -84,7 +84,7 @@ function localAwarenessDestinations(runtime, data, awarenessSupplied) {
     }];
 }
 
-export async function resolveDestinations(runtime, input, { direct = false } = {}) {
+export async function resolveDestinations(runtime, input) {
     let data = { ...input };
     const socket = runtime.socket;
     const serverId = runtime.id ?? socket?.serverId;
@@ -174,8 +174,9 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             if (awarenessRoutes &&
                 !awarenessRoutes.has(`${recordServerId}:${id}`) &&
                 !awarenessRoutes.has(`${recordServerId}:*`)) continue;
-            if (data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
-            if (data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
+            const external = String(clusterId ?? '') !== String(currentCluster ?? '');
+            if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
+            if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
             if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
             records.push({
                 clientId,
@@ -245,10 +246,8 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     for (const clusterItems of byCluster.values()) {
         const externalCluster = String(clusterItems[0]?.clusterId ?? '') !== String(currentCluster ?? '');
         let selected = clusterItems;
-        if (externalCluster && (!direct || data.server === undefined)) {
+        if (externalCluster) {
             selected = select(selected, 'serverId', '', false);
-        } else if (externalCluster && data.server !== undefined) {
-            selected = select(selected, 'serverId', data.server, false);
         } else if (!scoped) selected = select(selected, 'serverId', data.server, true, serverId);
         else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false);
         if (clientTarget !== undefined) selected = select(selected, 'clientId', clientTarget, false);
@@ -261,8 +260,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         }
         for (const serverItems of serverGroups.values()) {
             const remoteServer = String(serverItems[0]?.serverId) !== String(serverId);
-            const delegateWorkerSelection = (externalCluster || remoteServer) &&
-                (!direct || data.worker === undefined);
+            const delegateWorkerSelection = externalCluster || remoteServer;
             const selectedWorkers = delegateWorkerSelection
                 ? select(serverItems, 'workerId', '', false)
                 : !scoped
