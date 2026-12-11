@@ -29,8 +29,7 @@ await client.send({
 ```
 
 Selection precedence is `payload.transport`, `runtime.config.transport`
-(including `runtime.config.get('transport')`), the legacy `runtime.transport`
-configuration value, then `'socket'`. Only `'socket'` and `'http'` are currently
+(including `runtime.config.get('transport')`), then `'socket'`. Only `'socket'` and `'http'` are currently
 supported. A preferred transport is used when available; otherwise Send checks
 the other transport before delivery. It does not retry through another
 transport after a delivery attempt fails.
