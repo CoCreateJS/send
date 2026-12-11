@@ -16,7 +16,7 @@ function configValue(runtime, key) {
 
 function preferredTransport(payload, runtime) {
     const transport = payload.transport ?? configValue(runtime, 'transport') ??
-        runtime.transport ?? 'socket';
+        'socket';
     if (!transports.has(transport)) {
         throw new TypeError(`Unsupported Send transport '${transport}'. Expected 'socket' or 'http'.`);
     }
