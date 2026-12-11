@@ -1,0 +1,58 @@
+{
+  "name": "@cocreate/send",
+  "displayName": "CoCreate Send",
+  "version": "1.0.0",
+  "description": "Unified payload-based client and server communication over injected Socket and HTTP transports.",
+  "keywords": [
+    "javascript",
+    "nodejs",
+    "browser",
+    "communication",
+    "socket",
+    "http",
+    "transport",
+    "cocreatejs"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "src/server.js",
+  "browser": "src/client.js",
+  "exports": {
+    ".": {
+      "browser": "./src/client.js",
+      "node": "./src/server.js",
+      "default": "./src/client.js"
+    },
+    "./client": "./src/client.js",
+    "./server": "./src/server.js"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node --check src/server.js && node --check src/client.js && node --check src/send.js",
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CoCreateJS/send.git"
+  },
+  "author": "CoCreate LLC",
+  "license": "AGPL-3.0",
+  "bugs": {
+    "url": "https://github.com/CoCreateJS/send/issues"
+  },
+  "homepage": "https://CoCreateJS.com/docs/send",
+  "funding": {
+    "type": "GitHub Sponsors ❤",
+    "url": "https://github.com/sponsors/CoCreateJS"
+  }
+}

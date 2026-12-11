@@ -1,0 +1,25 @@
+name: Repository Metadata
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  about:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Sync package.json description and keywords to GitHub repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB }}
+        run: |
+          DESCRIPTION=$(jq -r '.description // empty' package.json)
+          if [ -n "$DESCRIPTION" ]; then
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}" -f description="$DESCRIPTION"
+          fi
+
+          TOPICS=$(jq -c '.keywords | map(ascii_downcase | gsub("[^a-z0-9-]+"; "-") | gsub("(^-+|-+$)"; "") | .[0:50]) | map(select(length > 0)) | unique | .[0:20]' package.json)
+          printf '{"names":%s}' "$TOPICS" | gh api --method PUT -H "Accept: application/vnd.github+json" "repos/${GITHUB_REPOSITORY}/topics" --input -
