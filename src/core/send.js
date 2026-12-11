@@ -269,6 +269,7 @@ async function sendServer(runtime, payload, transport, options) {
 
     const destinations = await resolveDestinations(runtime, payload);
     if (!destinations.length) {
+        if (Array.isArray(payload.awareness) && payload.awareness.length && payload.response !== true) return;
         throw new Error('No eligible Send destinations matched the routing selectors.');
     }
 
