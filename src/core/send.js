@@ -32,7 +32,10 @@ function hasSocketCapability(runtime, destination) {
 }
 
 function selectTransport(payload, runtime, destination) {
-    const preferred = preferredTransport(payload, runtime);
+    const configured = preferredTransport(payload, runtime);
+    const externalCluster = destination && String(destination.clusterId ?? '') !==
+        String(runtime.clusterId ?? runtime.cluster_id ?? '');
+    const preferred = externalCluster ? 'http' : configured;
     const available = {
         socket: hasSocketCapability(runtime, destination),
         http: typeof runtime.fetch === 'function'
@@ -177,17 +180,8 @@ function addRouteMarkers(payload, runtime, destination) {
 function routePayload(payload, runtime, destination, endpoint, transport) {
     const routed = addRouteMarkers(payload, runtime, destination);
     delete routed.transport;
-    if (payload.client !== undefined || destination.local) {
+    if (destination.local) {
         routed.client = destination.clientIds;
-    }
-    if (transport === 'http') {
-        routed.cluster = destination.clusterId;
-        routed.server = destination.serverId;
-        routed.worker = destination.workerId;
-        if (Array.isArray(payload.awareness) && payload.awareness.length > 0) {
-            routed.client = destination.clientIds;
-        }
-        delete routed.awareness;
     }
     if (destination.local) {
         routed.cluster = destination.clusterId;
@@ -258,7 +252,7 @@ async function sendServer(runtime, payload, transport, options) {
         });
     }
 
-    const destinations = await resolveDestinations(runtime, payload, { direct: true });
+    const destinations = await resolveDestinations(runtime, payload);
     if (!destinations.length) {
         throw new Error('No eligible Send destinations matched the routing selectors.');
     }
