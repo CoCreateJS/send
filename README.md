@@ -31,14 +31,21 @@ Selection precedence is `payload.transport`, `runtime.transport` or
 `runtime.config.transport` (including `runtime.config.get('transport')`), then
 `'socket'`. Only `'socket'` and `'http'` are currently supported.
 
-Socket payloads are passed through to `runtime.socket.send` (or, on a server,
-`runtime.socket.client.send`) without changing selectors. Existing Socket
-capabilities retain routing, awareness, response and outbound-client behavior.
-HTTP sends a JSON `POST /` through `runtime.fetch`; it can target
-`payload.host`, `runtime.host`, `runtime.hostname`, or the injected runtime
-configuration. Client runtimes without a configured host use the current origin.
-Bearer tokens, API keys and client IDs are mapped to the headers consumed by the
-CoCreate HTTP execution pipeline.
+Server-side Send resolves cluster, server, worker, client and awareness targets
+from the injected DB and Socket capabilities, then delegates local WebSocket
+delivery or outbound Socket connections to Socket. It groups and deduplicates
+destinations, tracks visited routes, and resolves remote hostnames and worker
+ports. Selector semantics are hierarchical: an omitted selector uses the
+current routing scope, an empty string selects one eligible destination, a
+scalar or populated array selects matching IDs, and an empty array selects all
+eligible IDs.
+
+HTTP sends a JSON `POST /` through `runtime.fetch` and uses the same server-side
+destination resolution. It can target `payload.host`, `runtime.host`,
+`runtime.hostname`, or injected runtime configuration. Client runtimes without
+a configured host use the current origin. Bearer tokens, API keys and client
+IDs are mapped to the headers consumed by the CoCreate HTTP execution pipeline.
+Both transports return remote results when `response: true`.
 
 HTTP transport returns the decoded response body and throws `SendError` for
 non-success HTTP statuses. Socket transport returns the injected Socket
@@ -46,14 +53,13 @@ capability's result. Runtime capability errors are explicit.
 
 ## Routing integration
 
-Socket transport preserves existing routing semantics for `server`, `cluster`,
-`worker`, `client` and `awareness` selectors by delegating to Socket. The current
-HTTP handler accepts an execution payload and runs its native HTTP pipeline, but
-does not provide equivalent distributed selector resolution or Socket's
-awareness-based destination resolution. HTTP requests targeting a different
-server therefore need a host that resolves to that server; full parity requires
-future integration in the existing HTTP/Server/Socket modules. DNS affinity,
-Socket connection management and native Fetch behavior remain outside Send.
+Client Send keeps infrastructure selectors on the payload and does not perform
+privileged discovery. Resolving those selectors on receipt requires the
+subsequent integration of Send with the existing Socket and HTTP/Server
+execution paths; this package intentionally does not modify those modules.
+Until then, client requests that need a specific HTTP destination must provide
+a host resolving to that destination. DNS affinity, Socket connection
+management and native Fetch behavior remain outside Send.
 
 Install and initialize Fetch and Socket on the runtime separately when the
 selected transport needs them. This package does not modify existing consumers

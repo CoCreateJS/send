@@ -100,7 +100,7 @@ for (const [environment, Send] of implementations) {
         assert.equal(fetchCalls, 1);
     });
 
-    test(`${environment}: Socket selector values pass through without normalization`, async () => {
+    if (environment === 'client') test('client: Socket selector values pass through without normalization', async () => {
         const selectors = [undefined, '', 'server-1', [], ['server-1', 'server-2']];
         const received = [];
         const send = await Send.init({

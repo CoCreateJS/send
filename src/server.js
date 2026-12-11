@@ -1,4 +1,4 @@
-import { createSend } from './send.js';
+import { createSend } from './core/send.js';
 
 const Send = {
     async init(server) {

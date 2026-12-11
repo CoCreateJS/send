@@ -4,3 +4,6 @@
 
 - Create the standalone CoCreate Send module.
 - Add injected client and server initialization with Socket and HTTP transports.
+- Move server-side destination discovery, selector handling and endpoint resolution into shared Send core.
+- Add local and remote Socket/HTTP routing with route tracking and response forwarding.
+- Use environment-specific package entry points directly.
