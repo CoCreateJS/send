@@ -35,6 +35,22 @@ for (const [environment, Send, namedInit] of implementations) {
         assert.equal(Object.hasOwn(payload, Symbol.for('@cocreate/send.socketDispatch')), false);
     });
 
+    test(`${environment}: Socket recursion marker is not serialized with the payload`, async () => {
+        let received;
+        const runtime = {
+            socket: {
+                async send(payload) {
+                    received = payload;
+                }
+            }
+        };
+        const send = await Send.init(runtime);
+        await send({ execute: 'db.object.read' });
+
+        const marker = Symbol.for('@cocreate/send.socketDispatch');
+        assert.equal(Object.getOwnPropertyDescriptor(received, marker).enumerable, false);
+    });
+
     test(`${environment}: exposes named init and preserves runtime method context`, async () => {
         let socketContext;
         let fetchContext;

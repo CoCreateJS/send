@@ -38,9 +38,7 @@ function selectTransport(payload, runtime, destination, environment = 'server') 
     const preferred = externalCluster ? 'http' : configured;
     const available = {
         socket: hasSocketCapability(runtime, destination),
-        http: environment === 'client'
-            ? typeof globalThis.fetch === 'function'
-            : typeof runtime.fetch === 'function'
+        http: typeof runtime.fetch === 'function'
     };
     if (available[preferred]) return preferred;
     const fallback = preferred === 'socket' ? 'http' : 'socket';
@@ -120,10 +118,7 @@ async function readResponse(response) {
 }
 
 async function sendHttp(runtime, payload, environment, endpoint) {
-    const fetch = environment === 'client'
-        ? globalThis.fetch?.bind(globalThis)
-        : runtime.fetch?.bind(runtime);
-    if (typeof fetch !== 'function') {
+    if (typeof runtime.fetch !== 'function') {
         throw new Error('HTTP transport requires an available Fetch capability.');
     }
     const headers = {
@@ -149,7 +144,7 @@ async function sendHttp(runtime, payload, environment, endpoint) {
     delete requestPayload.transport;
     delete requestPayload._sendRoute;
 
-    const response = await fetch(url, {
+    const response = await runtime.fetch.call(runtime, url, {
         ...(apiKey && environment === 'server' ? { redirect: 'error' } : {}),
         method: 'POST',
         headers,
@@ -214,7 +209,8 @@ async function dispatchSocket(runtime, payload, { outbound = false, response = f
     if (sender.send[sendDispatcher]) {
         throw new Error('Socket transport cannot delegate to the @cocreate/send dispatcher.');
     }
-    const socketPayload = { ...payload, [socketDispatch]: true };
+    const socketPayload = { ...payload };
+    Object.defineProperty(socketPayload, socketDispatch, { value: true });
     if (response && typeof runtime.socket?.request === 'function' && !outbound) {
         return runtime.socket.request(socketPayload, options);
     }
@@ -267,7 +263,10 @@ async function sendServer(runtime, payload, transport, options) {
         });
     }
 
-    const destinations = await resolveDestinations(runtime, payload);
+    const direct = transport === 'http' || !hasSocketCapability(runtime) ||
+        payload.cluster !== undefined ||
+        (Array.isArray(payload.awareness) && payload.awareness.length > 0);
+    const destinations = await resolveDestinations(runtime, payload, { direct });
     if (!destinations.length) {
         if (Array.isArray(payload.awareness) && payload.awareness.length && payload.response !== true) return;
         throw new Error('No eligible Send destinations matched the routing selectors.');
