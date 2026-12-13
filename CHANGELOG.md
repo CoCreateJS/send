@@ -1,3 +1,11 @@
+## [1.0.1](https://github.com/CoCreateJS/send/compare/v1.0.0...v1.0.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* route Send payloads through injected runtime ([9a352a6](https://github.com/CoCreateJS/send/commit/9a352a6909691f0bcbb2cd9f0f1754d4f8d22702))
+* use CoCreate browser namespace for Send runtime ([48e99a8](https://github.com/CoCreateJS/send/commit/48e99a869a64a9180bff6334d13f1639d4f2dd41))
+
 # 1.0.0 (2026-12-11)
 
 

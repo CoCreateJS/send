@@ -1,7 +1,7 @@
 {
   "name": "@cocreate/send",
   "displayName": "CoCreate Send",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Unified transport orchestration and intelligent routing for client-server and distributed infrastructure communication over Socket and HTTP.",
   "keywords": [
     "javascript",
