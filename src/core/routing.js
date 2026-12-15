@@ -85,6 +85,19 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         !(Array.isArray(clusterTarget) && !clusterTarget.length)) {
         query.clusterId = { $in: targetValues(clusterTarget) };
     }
+    if (data.server !== undefined && data.server !== '' &&
+        !(Array.isArray(data.server) && !data.server.length)) {
+        const servers = targetValues(data.server);
+        query.$or = [
+            { type: 'server', $or: [
+                { clusterId: { $ne: currentCluster } },
+                { serverId: { $in: servers } }
+            ] },
+            ...(matchesTarget(data.server, serverId)
+                ? [{ [`workers.worker-${localWorkerKey}.serverId`]: serverId }]
+                : [])
+        ];
+    }
     if (awarenessSupplied) {
         const result = await runtime.db.execute({
             execute: 'db.object.read',
@@ -124,7 +137,6 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             : [String(workerId ?? 0)];
         for (const id of ids) {
             const external = String(clusterId ?? '') !== String(currentCluster ?? '');
-            if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
             if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
             records.push({
                 clientId,
