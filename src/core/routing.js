@@ -128,14 +128,11 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
 
     const records = [];
     for (const record of rowsFrom(result)) {
-        if (record?.active !== true && record?.active !== 'true') continue;
-        const clientId = record.clientId ?? record.uuid;
-        if (clientTarget !== undefined && !matchesTarget(clientTarget, clientId)) continue;
+        const clientId = record.clientId;
         const recordServerId = record.serverId ?? record.clientInfo?.serverId;
         if (!recordServerId) continue;
         const clusterId = record.clusterId ?? record.clientInfo?.clusterId ?? currentCluster;
         const ids = workerIds(record);
-        if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
         for (const id of ids) {
             if (record.type !== 'server' &&
                 (String(recordServerId) !== String(serverId) || String(id) !== String(workerId ?? 0))) continue;
@@ -199,7 +196,6 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                 direct && data.server !== undefined ? data.server : '', false);
         } else if (!scoped) selected = select(selected, 'serverId', data.server, true, serverId);
         else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false);
-        if (clientTarget !== undefined) selected = select(selected, 'clientId', clientTarget, false);
 
         const serverGroups = new Map();
         for (const item of selected) {
