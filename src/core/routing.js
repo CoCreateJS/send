@@ -95,31 +95,22 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     }
 
     const scope = { organizationId, host: data.host || runtime.host };
-    let awarenessRoutes;
-    if (awarenessSupplied) {
-        awarenessRoutes = new Set();
-        const query = { resourceId: { $in: [...new Set(data.awareness)] } };
-        for (const array of ['root', 'leaf']) {
-            const result = await runtime.db.execute({
-                execute: 'db.object.read',
-                organizationId,
-                storage: 'system',
-                database: 'awareness',
-                array,
-                filter: { query, limit: 0 }
-            }, { send: false });
-            queryError(array, result);
-            for (const entry of rowsFrom(result)) {
-                if (!entry?.serverId) continue;
-                const workers = Array.isArray(entry.workers) ? entry.workers : [];
-                if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
-                for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
-            }
-        }
-    }
-
     const query = { active: true };
-    if (clientTarget !== undefined && clientTarget !== '' &&
+    if (awarenessSupplied) {
+        const result = await runtime.db.execute({
+            execute: 'db.object.read',
+            organizationId,
+            storage: 'system',
+            database: 'awareness',
+            array: 'clients',
+            filter: { query: { resourceId: { $in: data.awareness } }, limit: 0 }
+        }, { send: false });
+        queryError('awareness/clients', result);
+        const clientIds = [...new Set(rowsFrom(result).map(entry => entry.clientId).filter(Boolean))]
+            .filter(clientId => matchesTarget(clientTarget, clientId));
+        if (!clientIds.length) return [];
+        query.clientId = { $in: clientIds };
+    } else if (clientTarget !== undefined && clientTarget !== '' &&
         !(Array.isArray(clientTarget) && !clientTarget.length)) {
         query.clientId = { $in: targetValues(clientTarget) };
     }
@@ -142,9 +133,6 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         const ids = workerIds(record);
         if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
         for (const id of ids) {
-            if (awarenessRoutes &&
-                !awarenessRoutes.has(`${recordServerId}:${id}`) &&
-                !awarenessRoutes.has(`${recordServerId}:*`)) continue;
             const external = String(clusterId ?? '') !== String(currentCluster ?? '');
             if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
             if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
