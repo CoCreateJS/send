@@ -128,22 +128,24 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     const scope = { organizationId, host: data.host || runtime.host };
     let awarenessRoutes;
     if (awarenessSupplied) {
-        const result = await runtime.db.execute({
-            execute: 'db.object.read',
-            array: 'awareness',
-            ...scope,
-            filter: {
-                query: { leafId: { $in: [...new Set(data.awareness)] } },
-                limit: 0
-            }
-        }, { send: false });
-        queryError('awareness', result);
         awarenessRoutes = new Set();
-        for (const entry of rowsFrom(result)) {
-            if (!entry?.serverId) continue;
-            const workers = Array.isArray(entry.workers) ? entry.workers : [];
-            if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
-            for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
+        const query = { resourceId: { $in: [...new Set(data.awareness)] } };
+        for (const array of ['root', 'leaf']) {
+            const result = await runtime.db.execute({
+                execute: 'db.object.read',
+                organizationId,
+                storage: 'system',
+                database: 'awareness',
+                array,
+                filter: { query, limit: 0 }
+            }, { send: false });
+            queryError(array, result);
+            for (const entry of rowsFrom(result)) {
+                if (!entry?.serverId) continue;
+                const workers = Array.isArray(entry.workers) ? entry.workers : [];
+                if (!workers.length) awarenessRoutes.add(`${entry.serverId}:*`);
+                for (const worker of workers) awarenessRoutes.add(`${entry.serverId}:${worker}`);
+            }
         }
     }
 
