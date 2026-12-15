@@ -174,7 +174,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         ? select(records, 'clusterId', '', false, currentCluster)
         : records;
 
-    const destinations = new Map();
+    const destinations = [];
     const byCluster = new Map();
     for (const item of candidates) {
         const key = String(item.clusterId ?? '');
@@ -232,23 +232,17 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                     if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
                 }
 
-                const endpointKey = localWorker
-                    ? `local:${representative.clusterId}:${representative.serverId}:${representative.workerId}`
-                    : `${representative.clusterId}:${representative.serverId}:${representative.workerId}`;
-                const destination = {
+                destinations.push({
                     ...representative,
                     local: localWorker,
                     scope: scopeSelectors,
-                    clientIds: workerItems.map(item => item.clientId).filter(Boolean)
-                };
-                const previous = destinations.get(endpointKey);
-                if (!previous) destinations.set(endpointKey, destination);
-                else previous.clientIds = [...new Set([...previous.clientIds, ...destination.clientIds])];
+                    clientIds: [...new Set(workerItems.map(item => item.clientId).filter(Boolean))]
+                });
             }
         }
     }
 
-    return [...destinations.values()];
+    return destinations;
 }
 
 function hostName(value) {
