@@ -33,7 +33,7 @@ function queryError(array, result) {
     }
 }
 
-export async function resolveDestinations(runtime, input, { direct = false } = {}) {
+export async function getClients(runtime, input) {
     let data = { ...input };
     const socket = runtime.socket;
     const serverId = runtime.id ?? socket?.serverId;
@@ -171,7 +171,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         ? select(records, 'clusterId', '', currentCluster)
         : records;
 
-    const destinations = [];
+    const clients = [];
     const byCluster = new Map();
     for (const item of candidates) {
         const key = String(item.clusterId ?? '');
@@ -184,7 +184,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         let selected = clusterItems;
         if (externalCluster) {
             selected = select(selected, 'serverId',
-                direct && data.server !== undefined ? data.server : '');
+                data.server !== undefined ? data.server : '');
         } else if (data.server === '' || (data.server === undefined && !scoped)) {
             selected = select(selected, 'serverId', '', serverId);
         }
@@ -197,13 +197,10 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         }
         for (const serverItems of serverGroups.values()) {
             const remoteServer = String(serverItems[0]?.serverId) !== String(serverId);
-            const delegateWorkerSelection = !direct && (externalCluster || remoteServer);
-            const selectedWorkers = delegateWorkerSelection
-                ? select(serverItems, 'workerId')
-                : data.worker === '' || (data.worker === undefined && !scoped)
+            const selectedWorkers = data.worker === '' || (data.worker === undefined && !scoped)
                     ? select(serverItems, 'workerId', '',
                         !remoteServer ? workerId ?? 0 : undefined)
-                    : direct && (externalCluster || remoteServer) && data.worker !== undefined
+                    : (externalCluster || remoteServer) && data.worker !== undefined
                         ? select(serverItems, 'workerId', data.worker)
                         : serverItems;
             const workerGroups = new Map();
@@ -213,34 +210,18 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                 workerGroups.get(key).push(item);
             }
             for (const workerItems of workerGroups.values()) {
-                const representative = workerItems.find(item => item.type === 'server') || workerItems[0];
-                if (!representative) continue;
-                const routeKey = `${representative.clusterId ?? ''}:${representative.serverId}:${representative.workerId}`;
-                const localWorker = String(representative.serverId) === String(serverId) &&
-                    String(representative.workerId) === String(workerId ?? 0);
-                if (visitedRoutes.has(routeKey) && !localWorker) continue;
-                const scopeSelectors = {};
-                if (direct || !localWorker) {
-                    scopeSelectors.cluster = representative.clusterId;
-                    if (direct || !externalCluster) scopeSelectors.server = representative.serverId;
-                    else if (data.server !== undefined) scopeSelectors.server = data.server;
-                    if (direct || (!externalCluster && !remoteServer)) scopeSelectors.worker = representative.workerId;
-                    else if (data.worker !== undefined) scopeSelectors.worker = data.worker;
-                    if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
-                    if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
+                for (const client of workerItems) {
+                    const routeKey = `${client.clusterId ?? ''}:${client.serverId}:${client.workerId}`;
+                    if (visitedRoutes.has(routeKey) &&
+                        !(String(client.serverId) === String(serverId) &&
+                          String(client.workerId) === String(workerId ?? 0))) continue;
+                    clients.push(client);
                 }
-
-                destinations.push({
-                    ...representative,
-                    local: localWorker,
-                    scope: scopeSelectors,
-                    clientIds: [...new Set(workerItems.map(item => item.clientId).filter(Boolean))]
-                });
             }
         }
     }
 
-    return destinations;
+    return clients;
 }
 
 function hostName(value) {
