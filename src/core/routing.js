@@ -26,26 +26,6 @@ function configValue(runtime, key) {
     return typeof config?.get === 'function' ? config.get(key) : undefined;
 }
 
-function workerIds(record) {
-    const ids = new Set();
-    if (record?.workerId != null) ids.add(String(record.workerId));
-    for (const [key, value] of Object.entries(record?.workers || {})) {
-        if (value === false || value?.active === false) continue;
-        let id = value?.workerId;
-        if (id == null && key.startsWith('worker-')) {
-            try {
-                const encoded = key.slice(7);
-                const decoded = globalThis.Buffer?.from(encoded, 'base64url').toString() ??
-                    globalThis.atob?.(encoded.replace(/-/g, '+').replace(/_/g, '/'));
-                id = JSON.parse(decoded)[1];
-            } catch {}
-        }
-        if (id != null) ids.add(String(id));
-        else if (key.startsWith('worker-')) ids.add('0');
-    }
-    return [...ids];
-}
-
 function queryError(array, result) {
     if (!result || result.success === false || errorsInResult(result)) {
         const detail = Array.isArray(result?.error) ? result.error.join(', ') : result?.error;
@@ -129,13 +109,15 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     const records = [];
     for (const record of rowsFrom(result)) {
         const clientId = record.clientId;
-        const recordServerId = record.serverId ?? record.clientInfo?.serverId;
+        const recordServerId = record.type === 'server' ? record.serverId : serverId;
         if (!recordServerId) continue;
         const clusterId = record.clusterId ?? record.clientInfo?.clusterId ?? currentCluster;
-        const ids = workerIds(record);
+        const ids = record.type === 'server'
+            ? [...new Set([record.workerId, ...Object.values(record.workers || {})
+                .filter(worker => worker && worker.active !== false && String(worker.serverId) === String(recordServerId))
+                .map(worker => worker.workerId)].filter(id => id != null).map(String))]
+            : [String(workerId ?? 0)];
         for (const id of ids) {
-            if (record.type !== 'server' &&
-                (String(recordServerId) !== String(serverId) || String(id) !== String(workerId ?? 0))) continue;
             const external = String(clusterId ?? '') !== String(currentCluster ?? '');
             if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
             if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
