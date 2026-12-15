@@ -238,6 +238,50 @@ async function sendClient(runtime, payload, transport, options) {
 }
 
 async function sendServer(runtime, payload, transport, options) {
+    // --- POST-EXECUTION METADATA LOGGING ---
+    if (
+        !payload.error && // Only log successful operations
+        payload.success !== false &&
+        payload.log !== false &&
+        payload.log !== "false" &&
+        payload.array !== "activities" &&
+        !payload.execute?.endsWith(".read") &&
+        payload.execute !== "updateUserStatus" &&
+        payload.execute !== "userStatus" &&
+        payload.execute !== "crdt" &&
+        payload.execute !== "cursor"
+    ) {
+        let logPayload = {
+            execute: payload.execute,
+            organizationId: payload.organizationId,
+            userId: payload.userId,
+            timestamp: new Date().toISOString()
+        };
+
+        if (payload.array) logPayload.array = payload.array;
+
+        if (payload.object) {
+            if (Array.isArray(payload.object)) {
+                const skeletonArray = [];
+                for (const item of payload.object) {
+                    if (item && item.uuid) skeletonArray.push({ uuid: item.uuid });
+                }
+                if (skeletonArray.length > 0) logPayload.object = skeletonArray;
+            } else if (payload.object.uuid) {
+                logPayload.object = { uuid: payload.object.uuid };
+            }
+        }
+
+        void runtime.db?.execute({
+            execute: "db.object.create",
+            host: payload.host,
+            array: "activities",
+            log: false,
+            object: logPayload,
+            organizationId: payload.organizationId
+        });
+    }
+
     runtime.socket?.registerAwareness?.(payload);
     if (!hasRoutingSelectors(payload)) {
         if (transport === 'http') return sendHttp(runtime, payload, 'server');
