@@ -303,10 +303,7 @@ async function sendServer(runtime, payload, transport, options) {
             const routed = { ...payload, client: [client.clientId] };
             delete routed.awareness;
             delete routed.transport;
-            response = await dispatchSocket(runtime, routed, {
-                response: payload.response === true,
-                options
-            });
+            response = await runtime.socket.send(client.clientId, routed, options);
         } else if (client.type === 'server') {
             const deliveryTransport = selectTransport(payload, runtime, { ...client, local: false });
             const endpoint = resolveEndpoint(runtime, payload, client, deliveryTransport);
