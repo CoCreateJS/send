@@ -5,11 +5,14 @@ export const matchesTarget = (target, value) =>
     Array.isArray(target) && target.length === 0 ||
     value != null && targetValues(target).some(candidate => String(candidate) === String(value));
 
-export const hasRoutingSelectors = payload =>
-    ['cluster', 'server', 'worker', 'client'].some(key => payload[key] !== undefined) ||
+export const hasAwarenessRouting = payload =>
     payload.success !== false && !payload.error &&
     /\.(create|update|delete)$/.test(payload.execute || '') &&
     Array.isArray(payload.awareness) && payload.awareness.length > 0;
+
+export const hasRoutingSelectors = payload =>
+    ['cluster', 'server', 'worker', 'client'].some(key => payload[key] !== undefined) ||
+    hasAwarenessRouting(payload);
 
 const rowsFrom = result => [result?.object, result?.data, result].find(Array.isArray) || [];
 const errorsInResult = result => Array.isArray(result?.error) ? result.error.length : result?.error;
@@ -51,7 +54,7 @@ function queryError(array, result) {
 }
 
 function localAwarenessDestinations(runtime, data, awarenessSupplied) {
-    if (!awarenessSupplied || !/\.(create|update|delete)$/.test(data.execute || '')) return [];
+    if (!awarenessSupplied) return [];
 
     const socket = runtime.socket;
     const organization = socket?.organizations?.get(data.organizationId);
@@ -115,9 +118,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     }
 
     const clientTarget = data.client;
-    const awarenessSupplied = data.success !== false && !data.error &&
-        /\.(create|update|delete)$/.test(data.execute || '') &&
-        Array.isArray(data.awareness) && data.awareness.length > 0;
+    const awarenessSupplied = hasAwarenessRouting(data);
     const scoped = awarenessSupplied || clientTarget !== undefined;
     if (!hasRoutingSelectors(data)) return [];
 

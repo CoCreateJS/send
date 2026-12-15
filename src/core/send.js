@@ -1,5 +1,6 @@
 import {
     hasRoutingSelectors,
+    hasAwarenessRouting,
     resolveDestinations,
     resolveEndpoint
 } from './routing.js';
@@ -265,10 +266,10 @@ async function sendServer(runtime, payload, transport, options) {
 
     const direct = transport === 'http' || !hasSocketCapability(runtime) ||
         payload.cluster !== undefined ||
-        (Array.isArray(payload.awareness) && payload.awareness.length > 0);
+        hasAwarenessRouting(payload);
     const destinations = await resolveDestinations(runtime, payload, { direct });
     if (!destinations.length) {
-        if (Array.isArray(payload.awareness) && payload.awareness.length && payload.response !== true) return;
+        if (hasAwarenessRouting(payload) && payload.response !== true) return;
         throw new Error('No eligible Send destinations matched the routing selectors.');
     }
 
