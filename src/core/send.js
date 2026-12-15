@@ -282,7 +282,6 @@ async function sendServer(runtime, payload, transport, options) {
         });
     }
 
-    runtime.socket?.registerAwareness?.(payload);
     if (!hasRoutingSelectors(payload)) {
         if (transport === 'http') return sendHttp(runtime, payload, 'server');
         return dispatchSocket(runtime, payload, {
