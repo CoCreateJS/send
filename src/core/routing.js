@@ -188,8 +188,9 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         if (externalCluster) {
             selected = select(selected, 'serverId',
                 direct && data.server !== undefined ? data.server : '', false);
-        } else if (!scoped) selected = select(selected, 'serverId', data.server, true, serverId);
-        else if (data.server !== undefined) selected = select(selected, 'serverId', data.server, false);
+        } else if (data.server === '' || (data.server === undefined && !scoped)) {
+            selected = select(selected, 'serverId', '', false, serverId);
+        }
 
         const serverGroups = new Map();
         for (const item of selected) {
