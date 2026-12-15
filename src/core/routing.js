@@ -210,35 +210,13 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                     String(representative.workerId) === String(workerId ?? 0);
                 if (visitedRoutes.has(routeKey) && !localWorker) continue;
                 const scopeSelectors = {};
-                if (direct) {
+                if (direct || !localWorker) {
                     scopeSelectors.cluster = representative.clusterId;
-                    scopeSelectors.server = representative.serverId;
-                    scopeSelectors.worker = representative.workerId;
-                    if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
-                        ? [...clientTarget] : clientTarget;
-                    if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
-                } else if (externalCluster) {
-                    scopeSelectors.cluster = representative.clusterId;
-                    if (data.server !== undefined) scopeSelectors.server = Array.isArray(data.server)
-                        ? [...data.server] : data.server;
-                    if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
-                        ? [...data.worker] : data.worker;
-                    if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
-                        ? [...clientTarget] : clientTarget;
-                    if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
-                } else if (String(representative.serverId) !== String(serverId)) {
-                    scopeSelectors.cluster = representative.clusterId;
-                    scopeSelectors.server = representative.serverId;
-                    if (data.worker !== undefined) scopeSelectors.worker = Array.isArray(data.worker)
-                        ? [...data.worker] : data.worker;
-                    if (clientTarget !== undefined) scopeSelectors.client = Array.isArray(clientTarget)
-                        ? [...clientTarget] : clientTarget;
-                    if (awarenessSupplied) scopeSelectors.awareness = [...data.awareness];
-                } else if (!localWorker) {
-                    scopeSelectors.cluster = representative.clusterId;
-                    scopeSelectors.server = representative.serverId;
-                    scopeSelectors.worker = representative.workerId;
-                    if (clientTarget !== undefined) scopeSelectors.client = data.client;
+                    if (direct || !externalCluster) scopeSelectors.server = representative.serverId;
+                    else if (data.server !== undefined) scopeSelectors.server = data.server;
+                    if (direct || (!externalCluster && !remoteServer)) scopeSelectors.worker = representative.workerId;
+                    else if (data.worker !== undefined) scopeSelectors.worker = data.worker;
+                    if (clientTarget !== undefined) scopeSelectors.client = clientTarget;
                     if (awarenessSupplied) scopeSelectors.awareness = data.awareness;
                 }
 
