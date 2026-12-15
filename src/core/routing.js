@@ -53,42 +53,6 @@ function queryError(array, result) {
     }
 }
 
-function localAwarenessDestinations(runtime, data, awarenessSupplied) {
-    if (!awarenessSupplied) return [];
-
-    const socket = runtime.socket;
-    const organization = socket?.organizations?.get(data.organizationId);
-    const recipients = new Set();
-    const byReference = socket?.awareness?.get(data.organizationId);
-    for (const reference of data.awareness) {
-        for (const clientId of byReference?.get(reference) || []) recipients.add(clientId);
-    }
-
-    const serverId = runtime.id ?? socket?.serverId;
-    const workerId = runtime.workerId ?? socket?.workerId ?? 0;
-    const clusterId = runtime.clusterId ?? runtime.cluster_id;
-    const clientIds = [...recipients].filter(clientId =>
-        organization?.clients?.get(clientId)?.size &&
-        matchesTarget(data.client, clientId) &&
-        matchesTarget(data.server, serverId) &&
-        matchesTarget(data.worker, workerId) &&
-        matchesTarget(data.cluster, clusterId));
-    if (!clientIds.length || serverId == null) return [];
-
-    return [{
-        clientId: clientIds[0],
-        clientIds,
-        serverId,
-        workerId: String(workerId),
-        clusterId,
-        host: data.host || runtime.host,
-        port: runtime.workerHttpsPort ??
-            Number(configValue(runtime, 'ports.workerBase') ?? 8000) + Number(workerId),
-        local: true,
-        scope: {}
-    }];
-}
-
 export async function resolveDestinations(runtime, input, { direct = false } = {}) {
     let data = { ...input };
     const socket = runtime.socket;
@@ -337,13 +301,6 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                 else previous.clientIds = [...new Set([...previous.clientIds, ...destination.clientIds])];
             }
         }
-    }
-
-    for (const destination of localAwarenessDestinations(runtime, { ...data, organizationId }, awarenessSupplied)) {
-        const key = `local:${destination.clusterId}:${destination.serverId}:${destination.workerId}`;
-        const previous = destinations.get(key);
-        if (!previous) destinations.set(key, destination);
-        else previous.clientIds = [...new Set([...previous.clientIds, ...destination.clientIds])];
     }
 
     return [...destinations.values()];
