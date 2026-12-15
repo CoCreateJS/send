@@ -80,6 +80,11 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             { [`workers.worker-${localWorkerKey}.serverId`]: serverId }
         ]
     };
+    const clusterTarget = data.cluster === undefined && !scoped ? currentCluster : data.cluster;
+    if (clusterTarget != null && clusterTarget !== '' &&
+        !(Array.isArray(clusterTarget) && !clusterTarget.length)) {
+        query.clusterId = { $in: targetValues(clusterTarget) };
+    }
     if (awarenessSupplied) {
         const result = await runtime.db.execute({
             execute: 'db.object.read',
@@ -121,7 +126,6 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             const external = String(clusterId ?? '') !== String(currentCluster ?? '');
             if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
             if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
-            if (data.cluster !== undefined && !matchesTarget(data.cluster, clusterId)) continue;
             records.push({
                 clientId,
                 serverId: recordServerId,
@@ -154,13 +158,9 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         return items.filter(item => matchesTarget(selector, item[key]));
     };
 
-    let candidates = records;
-    if (data.cluster === undefined && !scoped) {
-        candidates = candidates.filter(item =>
-            String(item.clusterId ?? '') === String(currentCluster ?? ''));
-    }
-    candidates = select(candidates, 'clusterId', data.cluster,
-        data.cluster === undefined && !scoped, currentCluster);
+    const candidates = data.cluster === ''
+        ? select(records, 'clusterId', '', false, currentCluster)
+        : records;
 
     const destinations = new Map();
     const byCluster = new Map();
