@@ -95,7 +95,14 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     }
 
     const scope = { organizationId, host: data.host || runtime.host };
-    const query = { active: true };
+    const localWorkerKey = globalThis.Buffer.from(JSON.stringify([serverId, workerId ?? null])).toString('base64url');
+    const query = {
+        active: true,
+        $or: [
+            { type: 'server' },
+            { [`workers.worker-${localWorkerKey}.serverId`]: serverId }
+        ]
+    };
     if (awarenessSupplied) {
         const result = await runtime.db.execute({
             execute: 'db.object.read',
@@ -133,6 +140,8 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         const ids = workerIds(record);
         if (!ids.length && record.workerId != null) ids.push(String(record.workerId));
         for (const id of ids) {
+            if (record.type !== 'server' &&
+                (String(recordServerId) !== String(serverId) || String(id) !== String(workerId ?? 0))) continue;
             const external = String(clusterId ?? '') !== String(currentCluster ?? '');
             if (!external && data.server !== undefined && !matchesTarget(data.server, recordServerId)) continue;
             if (!external && String(recordServerId) === String(serverId) && data.worker !== undefined && !matchesTarget(data.worker, id)) continue;
