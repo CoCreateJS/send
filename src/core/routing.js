@@ -86,15 +86,12 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     const scoped = awarenessSupplied || clientTarget !== undefined;
     if (!hasRoutingSelectors(data)) return [];
 
-    const organizationId = data.organizationId ?? runtime.organizationId;
-    if (!organizationId) {
-        throw new Error('Send routing requires an organizationId.');
-    }
+    const organizationId = data.organizationId;
     if (typeof runtime.db?.execute !== 'function') {
         throw new Error('Send destination discovery requires runtime.db.execute.');
     }
 
-    const scope = { organizationId, host: data.host || runtime.host };
+    const scope = { organizationId, host: data.host };
     const localWorkerKey = globalThis.Buffer.from(JSON.stringify([serverId, workerId ?? null])).toString('base64url');
     const query = {
         active: true,
@@ -152,7 +149,7 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
                 workerId: id,
                 clusterId,
                 type: record.type,
-                host: record.host || record.clientInfo?.host || scope.host,
+                host: record.host || record.clientInfo?.host || data.host || runtime.host,
                 port: Number(record.workerHttpsPort ?? record.clientInfo?.workerHttpsPort ??
                     Number(configValue(runtime, 'ports.workerBase') ?? 8000) + Number(id))
             });
