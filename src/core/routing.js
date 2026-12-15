@@ -7,6 +7,8 @@ export const matchesTarget = (target, value) =>
 
 export const hasRoutingSelectors = payload =>
     ['cluster', 'server', 'worker', 'client'].some(key => payload[key] !== undefined) ||
+    payload.success !== false && !payload.error &&
+    /\.(create|update|delete)$/.test(payload.execute || '') &&
     Array.isArray(payload.awareness) && payload.awareness.length > 0;
 
 const rowsFrom = result => [result?.object, result?.data, result].find(Array.isArray) || [];
@@ -113,7 +115,9 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
     }
 
     const clientTarget = data.client;
-    const awarenessSupplied = Array.isArray(data.awareness) && data.awareness.length > 0;
+    const awarenessSupplied = data.success !== false && !data.error &&
+        /\.(create|update|delete)$/.test(data.execute || '') &&
+        Array.isArray(data.awareness) && data.awareness.length > 0;
     const scoped = awarenessSupplied || clientTarget !== undefined;
     if (!hasRoutingSelectors(data)) return [];
 
