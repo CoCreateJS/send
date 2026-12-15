@@ -203,10 +203,10 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             const delegateWorkerSelection = !direct && (externalCluster || remoteServer);
             const selectedWorkers = delegateWorkerSelection
                 ? select(serverItems, 'workerId', '', false)
-                : !scoped
-                    ? select(serverItems, 'workerId', data.worker, true,
-                        serverId === serverItems[0]?.serverId ? workerId ?? 0 : undefined)
-                    : data.worker !== undefined
+                : data.worker === '' || (data.worker === undefined && !scoped)
+                    ? select(serverItems, 'workerId', '', false,
+                        !remoteServer ? workerId ?? 0 : undefined)
+                    : direct && (externalCluster || remoteServer) && data.worker !== undefined
                         ? select(serverItems, 'workerId', data.worker, false)
                         : serverItems;
             const workerGroups = new Map();
