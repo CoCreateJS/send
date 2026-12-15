@@ -161,17 +161,14 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         ...(Array.isArray(data._socketRoute) ? data._socketRoute : [])
     ]);
 
-    const select = (items, key, selector, defaultOne, preferred) => {
-        if (selector === undefined && !defaultOne) return items;
-        if (selector === '' || selector === undefined) {
-            const wanted = items.find(item => preferred != null && String(item[key]) === String(preferred)) ?? items[0];
-            return wanted ? items.filter(item => String(item[key]) === String(wanted[key])) : [];
-        }
-        return items.filter(item => matchesTarget(selector, item[key]));
+    const select = (items, key, selector = '', preferred) => {
+        if (selector !== '') return items.filter(item => matchesTarget(selector, item[key]));
+        const wanted = items.find(item => preferred != null && String(item[key]) === String(preferred)) ?? items[0];
+        return wanted ? items.filter(item => String(item[key]) === String(wanted[key])) : [];
     };
 
     const candidates = data.cluster === ''
-        ? select(records, 'clusterId', '', false, currentCluster)
+        ? select(records, 'clusterId', '', currentCluster)
         : records;
 
     const destinations = [];
@@ -187,9 +184,9 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
         let selected = clusterItems;
         if (externalCluster) {
             selected = select(selected, 'serverId',
-                direct && data.server !== undefined ? data.server : '', false);
+                direct && data.server !== undefined ? data.server : '');
         } else if (data.server === '' || (data.server === undefined && !scoped)) {
-            selected = select(selected, 'serverId', '', false, serverId);
+            selected = select(selected, 'serverId', '', serverId);
         }
 
         const serverGroups = new Map();
@@ -202,12 +199,12 @@ export async function resolveDestinations(runtime, input, { direct = false } = {
             const remoteServer = String(serverItems[0]?.serverId) !== String(serverId);
             const delegateWorkerSelection = !direct && (externalCluster || remoteServer);
             const selectedWorkers = delegateWorkerSelection
-                ? select(serverItems, 'workerId', '', false)
+                ? select(serverItems, 'workerId')
                 : data.worker === '' || (data.worker === undefined && !scoped)
-                    ? select(serverItems, 'workerId', '', false,
+                    ? select(serverItems, 'workerId', '',
                         !remoteServer ? workerId ?? 0 : undefined)
                     : direct && (externalCluster || remoteServer) && data.worker !== undefined
-                        ? select(serverItems, 'workerId', data.worker, false)
+                        ? select(serverItems, 'workerId', data.worker)
                         : serverItems;
             const workerGroups = new Map();
             for (const item of selectedWorkers) {
