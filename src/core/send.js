@@ -1,7 +1,7 @@
 import {
     hasRoutingSelectors,
     hasAwarenessRouting,
-    resolveDestinations,
+    getClients,
     resolveEndpoint
 } from './routing.js';
 
@@ -188,23 +188,6 @@ function addRouteMarkers(payload, runtime, destination) {
     };
 }
 
-function routePayload(payload, runtime, destination, endpoint, transport) {
-    const routed = addRouteMarkers(payload, runtime, destination);
-    delete routed.transport;
-    if (destination.local) {
-        routed.client = destination.clientIds;
-    }
-    if (destination.local) {
-        routed.cluster = destination.clusterId;
-        routed.server = destination.serverId;
-        routed.worker = destination.workerId;
-        delete routed.awareness;
-    } else {
-        routed.host = endpoint.socketHost;
-    }
-    return routed;
-}
-
 async function dispatchSocket(runtime, payload, { outbound = false, response = false, options = {} } = {}) {
     const sender = getSocketSender(runtime, outbound);
     if (sender.send[sendDispatcher]) {
@@ -264,35 +247,42 @@ async function sendServer(runtime, payload, transport, options) {
         });
     }
 
-    const direct = transport === 'http' || !hasSocketCapability(runtime) ||
-        payload.cluster !== undefined ||
-        hasAwarenessRouting(payload);
-    const destinations = await resolveDestinations(runtime, payload, { direct });
-    if (!destinations.length) {
+    const clients = await getClients(runtime, payload);
+    if (!clients.length) {
         if (hasAwarenessRouting(payload) && payload.response !== true) return;
-        throw new Error('No eligible Send destinations matched the routing selectors.');
+        throw new Error('No eligible Send clients matched the routing selectors.');
     }
 
     const responses = [];
-    for (const destination of destinations) {
-        const deliveryTransport = selectTransport(payload, runtime, destination);
-        const endpoint = resolveEndpoint(runtime, payload, destination, deliveryTransport);
-        const routed = routePayload(payload, runtime, destination, endpoint, deliveryTransport);
+    for (const client of clients) {
         let response;
-        if (destination.local && deliveryTransport === 'socket') {
+        if (runtime.socket?.client?.has(client.clientId, payload.organizationId)) {
+            const routed = { ...payload, client: [client.clientId] };
+            delete routed.awareness;
+            delete routed.transport;
             response = await dispatchSocket(runtime, routed, {
                 response: payload.response === true,
                 options
             });
-        } else if (deliveryTransport === 'http') {
-            response = await sendHttp(runtime, routed, 'server', endpoint.httpUrl);
-        } else {
-            response = await dispatchSocket(runtime, routed, {
-                outbound: true,
-                response: payload.response === true,
-                options
-            });
-        }
+        } else if (client.type === 'server') {
+            const deliveryTransport = selectTransport(payload, runtime, { ...client, local: false });
+            const endpoint = resolveEndpoint(runtime, payload, client, deliveryTransport);
+            const routed = addRouteMarkers(payload, runtime, client);
+            routed.cluster = client.clusterId;
+            routed.server = client.serverId;
+            routed.worker = client.workerId;
+            routed.host = endpoint.socketHost;
+            delete routed.transport;
+            if (deliveryTransport === 'http') {
+                response = await sendHttp(runtime, routed, 'server', endpoint.httpUrl);
+            } else {
+                response = await dispatchSocket(runtime, routed, {
+                    outbound: true,
+                    response: payload.response === true,
+                    options
+                });
+            }
+        } else continue;
         if (payload.response === true) responses.push(response);
     }
 
