@@ -1,7 +1,7 @@
 import { createSend } from './core/send.js';
 
 export async function init(client) {
-    return createSend(client, 'client');
+    return createSend(client);
 }
 
 const Send = { init };
