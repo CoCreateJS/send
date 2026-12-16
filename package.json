@@ -45,7 +45,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "node --check src/server.js && node --check src/client.js && node --check src/core/send.js && node --check src/core/routing.js",
+    "build": "node --check src/server.js && node --check src/client.js && node --check src/core.js",
     "test": "node --test"
   },
   "publishConfig": {
