@@ -76,12 +76,16 @@ export function createSend(environment) {
     }
 
     async function sendToClient(client, payload) {
-        if (
-            client.serverId === environment.id &&
-            client.workerId === (environment.workerId ?? 0) &&
-            environment.socket.client.has(client.clientId, payload.organizationId)
-        ) {
-            return environment.socket.send(client.clientId, payload);
+        if (client.serverId === environment.id &&
+            client.workerId === (environment.workerId ?? 0)) {
+            const sockets = environment.socket.organizations
+                .get(payload.organizationId)?.clients.get(client.clientId);
+            if (sockets) {
+                const candidates = [...sockets.values()];
+                const index = candidates.findIndex(socket => socket.id === payload.socketId);
+                if (index > 0) candidates.unshift(candidates.splice(index, 1)[0]);
+                return environment.socket.send(candidates, payload);
+            }
         }
 
         const hostname = client.serverId === environment.id
