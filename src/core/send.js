@@ -14,21 +14,47 @@ export function createSend(environment) {
         } = payload;
 
         const query = {};
+        let group;
+
+        const predicate = target => Array.isArray(target)
+            ? { $in: target }
+            : target;
+        const specified = target => target !== undefined;
+        const all = target => Array.isArray(target) && target.length === 0;
 
         if (awareness?.length) {
             query.resourceId = { $in: awareness };
         } else {
-            for (const [key, target] of Object.entries({
-                clusterId: clusterTarget,
-                serverId: serverTarget,
-                workerId: workerTarget,
-                clientId: clientTarget
-            })) {
-                if (target !== undefined && target !== '') {
-                    query[key] = Array.isArray(target) ? { $in: target } : target;
-                }
+            if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) return [];
+
+            if (specified(clientTarget)) {
+                if (!all(clientTarget)) query.clientId = predicate(clientTarget);
+            } else {
+                query.type = 'server';
             }
-            if (!Object.keys(query).length) return [];
+
+            if (specified(clusterTarget)) {
+                query.clusterId = all(clusterTarget)
+                    ? { $ne: environment.clusterId }
+                    : predicate(clusterTarget);
+                if (!specified(serverTarget) && !specified(workerTarget) && !specified(clientTarget)) {
+                    group = { key: 'clusterId', limit: 1 };
+                }
+            } else if (all(serverTarget) || (!specified(serverTarget) && specified(workerTarget))) {
+                query.clusterId = environment.clusterId;
+            }
+
+            if (specified(serverTarget) && !all(serverTarget)) {
+                query.serverId = predicate(serverTarget);
+            } else if (!specified(serverTarget) && specified(workerTarget) && !specified(clusterTarget)) {
+                query.serverId = environment.id;
+            }
+
+            if (specified(workerTarget)) {
+                query.workerId = all(workerTarget)
+                    ? { $exists: true }
+                    : predicate(workerTarget);
+            }
         }
 
         const result = await environment.db.execute({
@@ -40,6 +66,7 @@ export function createSend(environment) {
             array: 'clients',
             filter: {
                 query,
+                ...(group ? { group } : {}),
                 limit: 0
             }
         }, { send: false });
