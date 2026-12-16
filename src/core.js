@@ -25,6 +25,7 @@ export function createSend(environment) {
         if (awareness?.length) {
             query.resourceId = { $in: awareness };
         } else {
+            query.active = true;
             if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) return [];
 
             if (specified(clientTarget)) {
@@ -51,9 +52,9 @@ export function createSend(environment) {
             }
 
             if (specified(workerTarget)) {
-                query.workerId = all(workerTarget)
-                    ? { $exists: true }
-                    : predicate(workerTarget);
+                if (!all(workerTarget)) {
+                    query.workers = { $in: Array.isArray(workerTarget) ? workerTarget : [workerTarget] };
+                }
             }
         }
 
@@ -76,8 +77,9 @@ export function createSend(environment) {
 
     async function sendToClient(client, payload) {
         if (
-            environment.socket.client.has(client.clientId, payload.organizationId) ||
-            client.type !== 'server'
+            client.serverId === environment.id &&
+            client.workerId === (environment.workerId ?? 0) &&
+            environment.socket.client.has(client.clientId, payload.organizationId)
         ) {
             return environment.socket.send(client.clientId, payload);
         }
@@ -113,8 +115,14 @@ export function createSend(environment) {
         if (payload.broadcast === false) return
 
         const clients = await getClients(payload);
+        const targets = payload.worker === undefined ? undefined
+            : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
         for (const client of clients) {
-            sendToClient(client, { ...payload }).catch(console.error);
+            const workers = client.workers.filter(id => !targets?.length || targets.includes(id));
+            const selected = targets === undefined ? workers.slice(0, 1) : workers;
+            for (const workerId of selected) {
+                sendToClient({ ...client, workerId }, { ...payload }).catch(console.error);
+            }
         }
     };
 }
