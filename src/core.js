@@ -111,7 +111,9 @@ export function createSend(environment) {
                 const candidates = [...sockets.values()];
                 const index = candidates.findIndex(socket => socket.id === payload.socketId);
                 if (index > 0) candidates.unshift(candidates.splice(index, 1)[0]);
-                return environment.socket.send(candidates, payload);
+                return payload.request === true
+                    ? environment.socket.request(candidates, payload)
+                    : environment.socket.send(candidates, payload);
             }
         }
 
@@ -146,6 +148,7 @@ export function createSend(environment) {
         const clients = await getClients(payload);
         const targets = payload.worker === undefined ? undefined
             : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
+        const requests = [];
         for (const client of clients) {
             const origin = client.clientId === payload.clientId;
             const workers = client.workers.filter(id => origin || !targets?.length || targets.includes(id));
@@ -154,8 +157,14 @@ export function createSend(environment) {
                 ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
                 : targets === undefined ? workers.slice(0, 1) : workers;
             for (const workerId of selected) {
-                sendToClient({ ...client, workerId }, { ...payload }).catch(console.error);
+                const delivery = sendToClient({ ...client, workerId }, { ...payload });
+                if (payload.request === true) requests.push(delivery);
+                else delivery.catch(console.error);
             }
+        }
+        if (payload.request === true) {
+            const results = await Promise.all(requests);
+            return results.length === 1 ? results[0] : results;
         }
     };
 }
