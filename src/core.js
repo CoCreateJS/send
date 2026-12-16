@@ -6,6 +6,8 @@ export function createSend(environment) {
     async function getClients(payload) {
         const {
             organizationId,
+            clientId,
+            broadcast,
             awareness,
             cluster: clusterTarget,
             server: serverTarget,
@@ -22,11 +24,18 @@ export function createSend(environment) {
         const specified = target => target !== undefined;
         const all = target => Array.isArray(target) && target.length === 0;
 
-        if (awareness?.length) {
+        if (broadcast === false) {
+            if (!clientId) return [];
+            query.active = true;
+            query.clientId = clientId;
+        } else if (awareness?.length) {
             query.resourceId = { $in: awareness };
         } else {
             query.active = true;
-            if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) return [];
+            if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) {
+                if (!clientId) return [];
+                query.clientId = clientId;
+            } else {
 
             if (specified(clientTarget)) {
                 if (!all(clientTarget)) query.clientId = predicate(clientTarget);
@@ -56,12 +65,13 @@ export function createSend(environment) {
                     query.workers = { $in: Array.isArray(workerTarget) ? workerTarget : [workerTarget] };
                 }
             }
+            }
         }
 
         const result = await environment.db.execute({
             execute: 'db.object.read',
             organizationId,
-            ...(awareness?.length
+            ...(broadcast !== false && awareness?.length
                 ? { storage: 'system', database: 'awareness' }
                 : {}),
             array: 'clients',
@@ -72,7 +82,24 @@ export function createSend(environment) {
             }
         }, { send: false });
 
-        return result.object || [];
+        const clients = result.object || [];
+        if (!clientId) return clients;
+
+        // The originating logical client receives one acknowledgement regardless of fan-out.
+        const origin = clients.filter(client => client.clientId === clientId);
+        if (broadcast !== false && !origin.length) {
+            const result = await environment.db.execute({
+                execute: 'db.object.read', organizationId, array: 'clients',
+                filter: { query: { active: true, clientId }, limit: 0 }
+            }, { send: false });
+            origin.push(...(result.object || []));
+        }
+        const local = origin.find(client => client.serverId === environment.id &&
+            client.workers?.includes(environment.workerId ?? 0));
+        const selected = local || origin[0];
+        const recipients = clients.filter(client => client.clientId !== clientId);
+        if (selected) recipients.unshift(selected);
+        return recipients;
     }
 
     async function sendToClient(client, payload) {
@@ -116,14 +143,16 @@ export function createSend(environment) {
             throw new TypeError('Send payload must be an object.');
         }
 
-        if (payload.broadcast === false) return
-
         const clients = await getClients(payload);
         const targets = payload.worker === undefined ? undefined
             : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
         for (const client of clients) {
-            const workers = client.workers.filter(id => !targets?.length || targets.includes(id));
-            const selected = targets === undefined ? workers.slice(0, 1) : workers;
+            const origin = client.clientId === payload.clientId;
+            const workers = client.workers.filter(id => origin || !targets?.length || targets.includes(id));
+            const localWorker = environment.workerId ?? 0;
+            const selected = origin
+                ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
+                : targets === undefined ? workers.slice(0, 1) : workers;
             for (const workerId of selected) {
                 sendToClient({ ...client, workerId }, { ...payload }).catch(console.error);
             }
