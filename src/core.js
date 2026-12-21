@@ -158,6 +158,12 @@ export function createSend(environment) {
             : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
         const requests = [];
         for (const client of clients) {
+            if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
+                const delivery = sendToClient(client, { ...payload });
+                if (payload.request === true) requests.push(delivery);
+                else delivery.catch(console.error);
+                continue;
+            }
             const origin = client.clientId === payload.clientId;
             const workers = client.workers.filter(id => origin || !targets?.length || targets.includes(id));
             const localWorker = environment.workerId ?? 0;
