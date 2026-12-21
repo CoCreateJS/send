@@ -145,6 +145,13 @@ export function createSend(environment) {
             throw new TypeError('Send payload must be an object.');
         }
 
+        payload = {
+            ...payload,
+            clusterId: environment.clusterId,
+            serverId: environment.id,
+            workerId: environment.workerId
+        };
+
         const clients = await getClients(payload);
         const targets = payload.worker === undefined ? undefined
             : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
