@@ -30,6 +30,7 @@ export function createSend(environment) {
             query.clientId = clientId;
         } else if (awareness?.length) {
             query.resourceId = { $in: awareness };
+            group = { key: 'clientId', limit: 1 };
         } else {
             query.active = true;
             if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) {
