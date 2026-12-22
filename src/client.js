@@ -1,4 +1,4 @@
-import { createSend } from './core/send.js';
+import { createSend } from './core.js';
 
 export async function init(client) {
     return createSend(client);
