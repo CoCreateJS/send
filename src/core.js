@@ -8,6 +8,20 @@ export function createSend(environment) {
     const targets = target => !specified(target) ? undefined
         : Array.isArray(target) ? target : [target];
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
+    function localWorkerIds(target) {
+        if (target !== undefined && !Array.isArray(target)) return [target];
+        if (Array.isArray(target) && target.length) return target;
+
+        const workers = environment.workers ?? environment.worker?.forks;
+        if (workers instanceof Map) {
+            const ids = [...workers].filter(([, worker]) => worker?.isListening !== false).map(([id]) => id);
+            if (ids.length) return ids;
+            if (Number(environment.workerId ?? environment.worker?.workerId) === 0) return [0];
+            return undefined;
+        }
+        if (Number(environment.workerId ?? environment.worker?.workerId) === 0) return [0];
+        return undefined;
+    }
     async function getClients(payload) {
         const {
             organizationId,
@@ -161,7 +175,17 @@ export function createSend(environment) {
             workerId: environment.workerId
         };
 
-        const clients = await getClients(payload);
+        const localServer = payload.cluster === environment.clusterId && payload.server === environment.id;
+        const localWorkers = hierarchical && localServer ? localWorkerIds(payload.worker) : undefined;
+        const clients = localWorkers === undefined
+            ? await getClients(payload)
+            : localWorkers.length ? [{
+                clientId: environment.id,
+                serverId: environment.id,
+                clusterId: environment.clusterId,
+                type: 'server',
+                workers: localWorkers
+            }] : [];
         const workerTargets = targets(payload.worker);
         const requests = [];
         const resolveCluster = hierarchical && Array.isArray(payload.cluster);

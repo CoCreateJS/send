@@ -35,6 +35,85 @@ test('same-server worker routing uses localhost and the destination listener por
     assert.equal(sent[0][1].host, 'localhost:8001');
 });
 
+test('local worker fan-out uses the live registry without DB discovery and keeps noncontiguous IDs', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    environment.clusterId = 'cluster-a';
+    environment.workerId = 2;
+    environment.workers = new Map([[1, { id: 1, isListening: true }], [3, { id: 3, isListening: true }]]);
+    let lookups = 0;
+    environment.db.execute = async () => { lookups++; return { object: [] }; };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
+
+    assert.equal(lookups, 0);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [1, 3]);
+    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8000', 'localhost:8002']);
+});
+
+test('local populated and scalar worker selectors route directly without discovery', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    environment.clusterId = 'cluster-a';
+    environment.workerId = 1;
+    environment.workers = new Map([[1, { id: 1, isListening: true }], [3, { id: 3, isListening: true }]]);
+    let lookups = 0;
+    environment.db.execute = async () => { lookups++; return { object: [] }; };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [1, 3] });
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: 3 });
+
+    assert.equal(lookups, 0);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [3, 3]);
+    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8002', 'localhost:8002']);
+});
+
+test('undefined local worker selector keeps the first live registry worker and zero-fork self stays local', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    environment.clusterId = 'cluster-a';
+    environment.workerId = 2;
+    environment.workers = new Map([[3, { id: 3, isListening: true }], [1, { id: 1, isListening: true }]]);
+    let lookups = 0;
+    environment.db.execute = async () => { lookups++; return { object: [] }; };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a' });
+    environment.workers = new Map();
+    environment.workerId = 0;
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
+
+    assert.equal(lookups, 0);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [3]);
+});
+
+test('single-worker local registry avoids discovery and prevents self-delivery', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    environment.clusterId = 'cluster-a';
+    environment.workerId = 1;
+    environment.workers = new Map([[1, { id: 1, isListening: true }]]);
+    let lookups = 0;
+    environment.db.execute = async () => { lookups++; return { object: [] }; };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
+
+    assert.equal(lookups, 0);
+    assert.equal(sent.length, 0);
+});
+
+test('unresolved local worker membership falls back to discovery', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'server-a', serverId: 'server-a', workerId: 3 });
+    environment.clusterId = 'cluster-a';
+    environment.workerId = 3;
+    environment.workers = new Map();
+    let lookups = 0;
+    environment.db.execute = async () => {
+        lookups++;
+        return { object: [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 3] }] };
+    };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
+
+    assert.equal(lookups, 1);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [1]);
+});
+
 test('remote routing uses server UUID under infrastructure host and preserves resolved scope', async () => {
     const { send, sent } = fixture({ clientId: 'server-b', serverId: 'server-b', workerId: 2, host: 'dev.org.example' });
     await send({ organizationId: 'org', server: 'server-b', worker: 2, storage: 'production', database: 'app', execute: 'db.object.read' });

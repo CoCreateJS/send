@@ -38,6 +38,7 @@ function createNetwork(records) {
                 id: server.serverId,
                 workerId,
                 clusterId: server.clusterId,
+            workers: new Map(server.workers.map(id => [id, { id, isListening: true }])),
                 config: { get: key => key === 'manager.host' ? 'cocreatejs.com' : key === 'ports.workerBase' ? 8000 : undefined },
                 db: {
                     execute: async request => {
@@ -118,7 +119,7 @@ test('three-cluster hierarchical propagation reaches each eligible worker once',
     assert.equal(workerDeliveries.length, 18);
     assert.equal(crossCluster.length, 2);
     assert.equal(crossServer.length, 8);
-    assert.equal(network.discoveryQueries, 9);
+    assert.equal(network.discoveryQueries, 3);
 });
 
 test('failed entry delivery does not simulate downstream execution', async t => {
