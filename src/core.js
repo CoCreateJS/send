@@ -200,7 +200,19 @@ export function createSend(environment) {
             for (const workerId of remoteCluster || remoteServer ? destinations.slice(0, 1) : destinations) {
                 if (remoteCluster) clusters.add(client.clusterId);
                 if (remoteServer) servers.add(client.serverId);
-                const delivery = sendToClient({ ...client, workerId }, { ...outgoing });
+                const terminal = !remoteCluster && !remoteServer;
+                const deliveryPayload = {
+                    ...outgoing,
+                    ...(Array.isArray(outgoing.cluster) && { cluster: [...outgoing.cluster] }),
+                    ...(Array.isArray(outgoing.server) && { server: [...outgoing.server] }),
+                    ...(Array.isArray(outgoing.worker) && { worker: [...outgoing.worker] }),
+                    ...(terminal && hierarchical && {
+                        cluster: client.clusterId,
+                        server: client.serverId,
+                        worker: workerId
+                    })
+                };
+                const delivery = sendToClient({ ...client, workerId }, deliveryPayload);
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
             }

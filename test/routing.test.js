@@ -62,3 +62,70 @@ test('combined empty selectors query every organization server and omit only the
     ]);
     assert.ok(sent.every(([, payload]) => !Object.hasOwn(payload, 'awareness')));
 });
+
+test('terminal worker deliveries resolve selectors and preserve worker zero', async () => {
+    const { send, sent } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
+    });
+    const input = {
+        organizationId: 'org', cluster: 'cluster-b', server: 'server-b', worker: [0, 2],
+        execute: 'db.object.update'
+    };
+
+    await send(input);
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.cluster, payload.server, payload.worker]), [
+        ['cluster-b', 'server-b', 0],
+        ['cluster-b', 'server-b', 2]
+    ]);
+    assert.deepEqual(input.worker, [0, 2]);
+    assert.notEqual(sent[0][1], sent[1][1]);
+});
+
+test('server entry deliveries preserve unresolved worker selectors', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
+    });
+    environment.clusterId = 'cluster-b';
+    environment.db.execute = async () => ({ object: [
+        { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2] },
+        { clientId: 'server-c', serverId: 'server-c', clusterId: 'cluster-b', workers: [0, 1, 2] }
+    ] });
+    const workers = [0, 2];
+
+    await send({
+        organizationId: 'org', cluster: 'cluster-b', server: [], worker: workers,
+        execute: 'db.object.update'
+    });
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.cluster, payload.server, payload.worker]), [
+        ['cluster-b', 'server-b', [0, 2]],
+        ['cluster-b', 'server-c', [0, 2]]
+    ]);
+    assert.notEqual(sent[0][1].worker, sent[1][1].worker);
+    assert.deepEqual(workers, [0, 2]);
+});
+
+test('cluster entry deliveries preserve unresolved server and worker selectors', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
+    });
+    environment.clusterId = 'cluster-b';
+    environment.db.execute = async () => ({ object: [
+        { clientId: 'server-c', serverId: 'server-c', clusterId: 'cluster-c', workers: [0, 1, 2] },
+        { clientId: 'server-d', serverId: 'server-d', clusterId: 'cluster-c', workers: [0, 1, 2] },
+        { clientId: 'server-e', serverId: 'server-e', clusterId: 'cluster-d', workers: [0, 1, 2] }
+    ] });
+    const input = { organizationId: 'org', cluster: [], server: [], worker: [0, 2], execute: 'db.object.update' };
+
+    await send(input);
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.cluster, payload.server, payload.worker]), [
+        ['cluster-c', [], [0, 2]],
+        ['cluster-d', [], [0, 2]]
+    ]);
+    assert.deepEqual(input.cluster, []);
+    assert.deepEqual(input.server, []);
+    assert.deepEqual(input.worker, [0, 2]);
+    assert.notEqual(sent[0][1].worker, sent[1][1].worker);
+});
