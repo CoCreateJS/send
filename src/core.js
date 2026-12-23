@@ -165,6 +165,9 @@ export function createSend(environment) {
         const clients = await getClients(payload);
         const workerTargets = targets(payload.worker);
         const requests = [];
+        const resolveCluster = payload.broadcast !== false && payload.request !== true &&
+            !payload.awareness?.length && !specified(payload.client) && Array.isArray(payload.cluster);
+        const clusters = new Set();
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
                 const delivery = sendToClient(client, { ...payload });
@@ -178,12 +181,18 @@ export function createSend(environment) {
             const selected = origin
                 ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
                 : workerTargets === undefined ? workers.slice(0, 1) : workers;
+            const remoteCluster = resolveCluster && !origin && client.clusterId !== environment.clusterId;
+            if (remoteCluster && clusters.has(client.clusterId)) continue;
             const destinations = allOrganizationWorkers(payload)
                 ? selected.filter(workerId => origin || client.serverId !== environment.id ||
                     Number(workerId) !== Number(localWorker))
                 : selected;
-            for (const workerId of destinations) {
-                const delivery = sendToClient({ ...client, workerId }, { ...payload });
+            const outgoing = resolveCluster && !origin
+                ? { ...payload, cluster: client.clusterId }
+                : payload;
+            for (const workerId of remoteCluster ? destinations.slice(0, 1) : destinations) {
+                if (remoteCluster) clusters.add(client.clusterId);
+                const delivery = sendToClient({ ...client, workerId }, { ...outgoing });
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
             }
