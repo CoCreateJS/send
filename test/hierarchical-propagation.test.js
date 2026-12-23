@@ -38,8 +38,11 @@ function createNetwork(records) {
                 id: server.serverId,
                 workerId,
                 clusterId: server.clusterId,
-            workers: new Map(server.workers.map(id => [id, { id, isListening: true }])),
-                config: { get: key => key === 'manager.host' ? 'cocreatejs.com' : key === 'ports.workerBase' ? 8000 : undefined },
+                config: {
+                    get: key => key === 'workerIds' ? server.workers
+                        : key === 'manager.host' ? 'cocreatejs.com'
+                            : key === 'ports.workerBase' ? 8000 : undefined
+                },
                 db: {
                     execute: async request => {
                         discoveryQueries++;

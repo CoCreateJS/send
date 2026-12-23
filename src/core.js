@@ -11,16 +11,8 @@ export function createSend(environment) {
     function localWorkerIds(target) {
         if (target !== undefined && !Array.isArray(target)) return [target];
         if (Array.isArray(target) && target.length) return target;
-
-        const workers = environment.workers ?? environment.worker?.forks;
-        if (workers instanceof Map) {
-            const ids = [...workers].filter(([, worker]) => worker?.isListening !== false).map(([id]) => id);
-            if (ids.length) return ids;
-            if (Number(environment.workerId ?? environment.worker?.workerId) === 0) return [0];
-            return undefined;
-        }
-        if (Number(environment.workerId ?? environment.worker?.workerId) === 0) return [0];
-        return undefined;
+        const workerIds = environment.config?.get?.('workerIds');
+        return Array.isArray(workerIds) ? [...workerIds] : undefined;
     }
     async function getClients(payload) {
         const {
