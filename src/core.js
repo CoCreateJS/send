@@ -165,9 +165,12 @@ export function createSend(environment) {
         const clients = await getClients(payload);
         const workerTargets = targets(payload.worker);
         const requests = [];
-        const resolveCluster = payload.broadcast !== false && payload.request !== true &&
-            !payload.awareness?.length && !specified(payload.client) && Array.isArray(payload.cluster);
+        const hierarchical = payload.broadcast !== false && payload.request !== true &&
+            !payload.awareness?.length && !specified(payload.client);
+        const resolveCluster = hierarchical && Array.isArray(payload.cluster);
+        const resolveServer = hierarchical && Array.isArray(payload.server);
         const clusters = new Set();
+        const servers = new Set();
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
                 const delivery = sendToClient(client, { ...payload });
@@ -183,15 +186,20 @@ export function createSend(environment) {
                 : workerTargets === undefined ? workers.slice(0, 1) : workers;
             const remoteCluster = resolveCluster && !origin && client.clusterId !== environment.clusterId;
             if (remoteCluster && clusters.has(client.clusterId)) continue;
+            const remoteServer = resolveServer && !origin && !remoteCluster && client.serverId !== environment.id;
+            if (remoteServer && servers.has(client.serverId)) continue;
             const destinations = allOrganizationWorkers(payload)
                 ? selected.filter(workerId => origin || client.serverId !== environment.id ||
                     Number(workerId) !== Number(localWorker))
                 : selected;
-            const outgoing = resolveCluster && !origin
-                ? { ...payload, cluster: client.clusterId }
-                : payload;
-            for (const workerId of remoteCluster ? destinations.slice(0, 1) : destinations) {
+            const outgoing = { ...payload };
+            if (hierarchical && !origin) {
+                if (resolveCluster || resolveServer) outgoing.cluster = client.clusterId;
+                if (resolveServer && !remoteCluster) outgoing.server = client.serverId;
+            }
+            for (const workerId of remoteCluster || remoteServer ? destinations.slice(0, 1) : destinations) {
                 if (remoteCluster) clusters.add(client.clusterId);
+                if (remoteServer) servers.add(client.serverId);
                 const delivery = sendToClient({ ...client, workerId }, { ...outgoing });
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
