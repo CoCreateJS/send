@@ -23,6 +23,7 @@ export function createSend(environment) {
             : target;
         const specified = target => target !== undefined;
         const all = target => Array.isArray(target) && target.length === 0;
+        const allOrganizationWorkers = all(clusterTarget) && all(serverTarget) && all(workerTarget);
 
         if (broadcast === false) {
             if (!clientId) return [];
@@ -45,9 +46,8 @@ export function createSend(environment) {
             }
 
             if (specified(clusterTarget)) {
-                query.clusterId = all(clusterTarget)
-                    ? { $ne: environment.clusterId }
-                    : predicate(clusterTarget);
+                if (!all(clusterTarget)) query.clusterId = predicate(clusterTarget);
+                else if (!allOrganizationWorkers) query.clusterId = { $ne: environment.clusterId };
                 if (!specified(serverTarget) && !specified(workerTarget) && !specified(clientTarget)) {
                     group = { key: 'clusterId', limit: 1 };
                 }
@@ -105,7 +105,7 @@ export function createSend(environment) {
 
     async function sendToClient(client, payload) {
         if (client.serverId === environment.id &&
-            client.workerId === (environment.workerId ?? 0)) {
+            Number(client.workerId ?? 0) === Number(environment.workerId ?? 0)) {
             const sockets = environment.socket.organizations
                 .get(payload.organizationId)?.clients.get(client.clientId);
             if (sockets) {
@@ -118,15 +118,22 @@ export function createSend(environment) {
             }
         }
 
+        const configuredInfrastructureHost = environment.config?.get?.('manager.host') ||
+            environment.config?.manager?.host || environment.manager?.host;
+        if (client.serverId !== environment.id && !configuredInfrastructureHost) {
+            throw new Error('Infrastructure hostname is not configured for remote Send routing.');
+        }
+        const infrastructureHost = String(configuredInfrastructureHost || '')
+            .replace(/^[a-z]+:\/\//i, '').replace(/\/$/, '').toLowerCase();
         const hostname = client.serverId === environment.id
             ? 'localhost'
-            : `${client.serverId}.${client.host || environment.host}`;
-        const port = client.workerId != null
-            ? `:${8000 + Number(client.workerId)}`
-            : '';
+            : `${client.serverId}.${infrastructureHost}`;
+        const basePort = Number(environment.config?.get?.('ports.workerBase') ??
+            environment.config?.get?.('ports')?.workerBase ?? environment.config?.ports?.workerBase ?? 8000);
+        const workerId = Number(client.workerId ?? 0);
+        const port = `:${basePort + Math.max(0, workerId - 1)}`;
 
         payload.host = `${hostname}${port}`;
-
         if (payload.transport === 'http') {
             payload.apiKey = payload.apiKey || environment.apiKey;
             return environment.fetch(`https://${payload.host}/`, {
@@ -138,6 +145,7 @@ export function createSend(environment) {
             });
         }
 
+        payload.apiKey = payload.apiKey || environment.apiKey;
         return environment.socket.client.send(payload);
     }
 
@@ -156,6 +164,9 @@ export function createSend(environment) {
         const clients = await getClients(payload);
         const targets = payload.worker === undefined ? undefined
             : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
+        const allOrganizationWorkers = Array.isArray(payload.cluster) && payload.cluster.length === 0 &&
+            Array.isArray(payload.server) && payload.server.length === 0 &&
+            Array.isArray(payload.worker) && payload.worker.length === 0;
         const requests = [];
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
@@ -170,7 +181,11 @@ export function createSend(environment) {
             const selected = origin
                 ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
                 : targets === undefined ? workers.slice(0, 1) : workers;
-            for (const workerId of selected) {
+            const destinations = allOrganizationWorkers
+                ? selected.filter(workerId => origin || client.serverId !== environment.id ||
+                    Number(workerId) !== Number(localWorker))
+                : selected;
+            for (const workerId of destinations) {
                 const delivery = sendToClient({ ...client, workerId }, { ...payload });
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
