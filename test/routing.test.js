@@ -56,6 +56,7 @@ test('combined empty selectors query every organization server and omit only the
 
     assert.deepEqual(query, { active: true, type: 'server' });
     assert.deepEqual(sent.map(([, payload]) => payload.host), [
+        'localhost:8000',
         'localhost:8001',
         'server-b.cocreatejs.com:8000',
         'server-b.cocreatejs.com:8001'
@@ -166,6 +167,28 @@ test('a resolved peer worker delivery terminates without sending again', async (
 
     assert.equal(lookups, 0);
     assert.equal(sent.length, 0);
+});
+
+test('a fully resolved request response remains on the direct request path', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1]
+    }, { workerId: 1 });
+    let lookups = 0;
+    environment.db.execute = async () => {
+        lookups++;
+        return { object: [{
+            clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1]
+        }] };
+    };
+
+    const result = await send({
+        organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: 1,
+        serverId: 'server-b', workerId: 2, request: true, execute: 'db.object.read'
+    });
+
+    assert.equal(lookups, 1);
+    assert.equal(sent.length, 1);
+    assert.equal(result.worker, 1);
 });
 
 test('Awareness recipients are delivered directly without worker expansion', async () => {

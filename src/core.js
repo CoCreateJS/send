@@ -8,9 +8,6 @@ export function createSend(environment) {
     const targets = target => !specified(target) ? undefined
         : Array.isArray(target) ? target : [target];
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
-    const allOrganizationWorkers = ({ cluster, server, worker }) =>
-        all(cluster) && all(server) && all(worker);
-
     async function getClients(payload) {
         const {
             organizationId,
@@ -28,8 +25,7 @@ export function createSend(environment) {
 
         if (broadcast === false) {
             if (!clientId) return [];
-            query.active = true;
-            query.clientId = clientId;
+            Object.assign(query, { active: true, clientId });
         } else if (awareness?.length) {
             query.resourceId = { $in: awareness };
             group = { key: 'clientId', limit: 1 };
@@ -39,34 +35,24 @@ export function createSend(environment) {
                 if (!clientId) return [];
                 query.clientId = clientId;
             } else {
+                if (specified(clientTarget)) {
+                    if (!all(clientTarget)) query.clientId = predicate(clientTarget);
+                } else query.type = 'server';
 
-            if (specified(clientTarget)) {
-                if (!all(clientTarget)) query.clientId = predicate(clientTarget);
-            } else {
-                query.type = 'server';
-            }
-
-            if (specified(clusterTarget)) {
-                if (!all(clusterTarget)) query.clusterId = predicate(clusterTarget);
-                else if (!allOrganizationWorkers(payload)) query.clusterId = { $ne: environment.clusterId };
-                if (!specified(serverTarget) && !specified(workerTarget) && !specified(clientTarget)) {
-                    group = { key: 'clusterId', limit: 1 };
+                if (specified(clusterTarget)) {
+                    if (all(clusterTarget)) {
+                        if (!specified(serverTarget) && !specified(workerTarget) && !specified(clientTarget)) {
+                            group = { key: 'clusterId', limit: 1 };
+                        }
+                    } else query.clusterId = predicate(clusterTarget);
+                } else if (all(serverTarget) || specified(workerTarget)) {
+                    query.clusterId = environment.clusterId;
                 }
-            } else if (all(serverTarget) || (!specified(serverTarget) && specified(workerTarget))) {
-                query.clusterId = environment.clusterId;
-            }
 
-            if (specified(serverTarget) && !all(serverTarget)) {
-                query.serverId = predicate(serverTarget);
-            } else if (!specified(serverTarget) && specified(workerTarget) && !specified(clusterTarget)) {
-                query.serverId = environment.id;
-            }
+                if (specified(serverTarget) && !all(serverTarget)) query.serverId = predicate(serverTarget);
+                else if (!specified(serverTarget) && specified(workerTarget)) query.serverId = environment.id;
 
-            if (specified(workerTarget)) {
-                if (!all(workerTarget)) {
-                    query.workers = { $in: targets(workerTarget) };
-                }
-            }
+                if (specified(workerTarget) && !all(workerTarget)) query.workers = { $in: targets(workerTarget) };
             }
         }
 
@@ -135,8 +121,8 @@ export function createSend(environment) {
         const port = `:${basePort + Math.max(0, workerId - 1)}`;
 
         payload.host = `${hostname}${port}`;
+        payload.apiKey = payload.apiKey || environment.apiKey;
         if (payload.transport === 'http') {
-            payload.apiKey = payload.apiKey || environment.apiKey;
             return environment.fetch(`https://${payload.host}/`, {
                 method: 'POST',
                 headers: {
@@ -146,7 +132,6 @@ export function createSend(environment) {
             });
         }
 
-        payload.apiKey = payload.apiKey || environment.apiKey;
         return environment.socket.client.send(payload);
     }
 
@@ -161,11 +146,13 @@ export function createSend(environment) {
         const receivedFromPeer = environment.id != null && incomingServerId != null &&
             (String(incomingServerId) !== String(environment.id) ||
                 Number(incomingWorkerId ?? 0) !== Number(localWorker));
+        const hierarchical = payload.broadcast !== false && payload.request !== true &&
+            !payload.awareness?.length && !specified(payload.client);
         const resolvedWorker = payload.worker !== undefined && !Array.isArray(payload.worker) &&
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
             Number(payload.worker) === Number(localWorker);
-        if (receivedFromPeer && resolvedWorker) return;
+        if (hierarchical && receivedFromPeer && resolvedWorker) return;
 
         payload = {
             ...payload,
@@ -177,8 +164,6 @@ export function createSend(environment) {
         const clients = await getClients(payload);
         const workerTargets = targets(payload.worker);
         const requests = [];
-        const hierarchical = payload.broadcast !== false && payload.request !== true &&
-            !payload.awareness?.length && !specified(payload.client);
         const resolveCluster = hierarchical && Array.isArray(payload.cluster);
         const resolveServer = hierarchical && Array.isArray(payload.server);
         const clusters = new Set();
@@ -192,7 +177,6 @@ export function createSend(environment) {
             }
             const origin = client.clientId === payload.clientId;
             const workers = client.workers.filter(id => origin || !workerTargets?.length || workerTargets.includes(id));
-            const localWorker = environment.workerId ?? 0;
             const selected = origin
                 ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
                 : workerTargets === undefined ? workers.slice(0, 1) : workers;
@@ -200,21 +184,17 @@ export function createSend(environment) {
             if (remoteCluster && clusters.has(client.clusterId)) continue;
             const remoteServer = resolveServer && !origin && !remoteCluster && client.serverId !== environment.id;
             if (remoteServer && servers.has(client.serverId)) continue;
-            const destinations = allOrganizationWorkers(payload)
-                ? selected.filter(workerId => origin || client.serverId !== environment.id ||
-                    Number(workerId) !== Number(localWorker))
-                : selected;
             const outgoing = { ...payload };
             if (hierarchical && !origin) {
                 if (resolveCluster || resolveServer) outgoing.cluster = client.clusterId;
                 if (resolveServer && !remoteCluster) outgoing.server = client.serverId;
             }
-            const entryDestinations = remoteCluster || remoteServer ? destinations.slice(0, 1) : destinations;
-            const remaining = receivedFromPeer
+            const entryDestinations = remoteCluster || remoteServer ? selected.slice(0, 1) : selected;
+            const remaining = hierarchical && (receivedFromPeer || resolveCluster || resolveServer || Array.isArray(payload.worker))
                 ? entryDestinations.filter(workerId =>
-                    !(client.serverId === environment.id && Number(workerId) === Number(localWorker)) &&
+                    !(!origin && client.serverId === environment.id && Number(workerId) === Number(localWorker)) &&
                     !(String(client.serverId) === String(incomingServerId) &&
-                        Number(workerId) === Number(incomingWorkerId ?? 0)))
+                        receivedFromPeer && Number(workerId) === Number(incomingWorkerId ?? 0)))
                 : entryDestinations;
             for (const workerId of remaining) {
                 if (remoteCluster) clusters.add(client.clusterId);
