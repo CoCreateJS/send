@@ -185,7 +185,7 @@ export function createSend(environment) {
         const servers = new Set();
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
-                const delivery = sendToClient(client, { ...payload });
+                const delivery = sendToClient(client, { ...payload, worker: client.workerId });
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
                 continue;
@@ -225,11 +225,10 @@ export function createSend(environment) {
                     ...(Array.isArray(outgoing.cluster) && { cluster: [...outgoing.cluster] }),
                     ...(Array.isArray(outgoing.server) && { server: [...outgoing.server] }),
                     ...(Array.isArray(outgoing.worker) && { worker: [...outgoing.worker] }),
-                    ...(terminal && hierarchical && {
-                        cluster: client.clusterId,
-                        server: client.serverId,
+                    ...(terminal && {
                         worker: workerId
-                    })
+                    }),
+                    ...(terminal && hierarchical && { cluster: client.clusterId, server: client.serverId })
                 };
                 const delivery = sendToClient({ ...client, workerId }, deliveryPayload);
                 if (payload.request === true) requests.push(delivery);

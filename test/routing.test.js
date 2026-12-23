@@ -167,3 +167,87 @@ test('a resolved peer worker delivery terminates without sending again', async (
     assert.equal(lookups, 0);
     assert.equal(sent.length, 0);
 });
+
+test('Awareness recipients are delivered directly without worker expansion', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2, workers: [1, 2, 3]
+    });
+    let discovery;
+    environment.db.execute = async request => {
+        discovery = request;
+        return { object: [{
+            clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2, workers: [1, 2, 3]
+        }] };
+    };
+
+    await send({ organizationId: 'tenant-a', awareness: ['leaf-a'], execute: 'db.object.update' });
+
+    assert.equal(discovery.organizationId, 'tenant-a');
+    assert.equal(discovery.database, 'awareness');
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [2]);
+    assert.deepEqual(sent[0][1].awareness, ['leaf-a']);
+});
+
+test('request and response sends stay direct and aggregate recipient results', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
+    });
+    let discovery;
+    environment.db.execute = async request => {
+        discovery = request;
+        return { object: [{
+            clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
+        }] };
+    };
+
+    const result = await send({
+        organizationId: 'tenant-a', cluster: [], server: [], worker: [], request: true,
+        execute: 'db.object.read'
+    });
+
+    assert.equal(discovery.organizationId, 'tenant-a');
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [0, 1, 2]);
+    assert.equal(result.length, 3);
+});
+
+test('peer Socket and HTTP sends forward the runtime API key', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2
+    });
+    environment.apiKey = 'server-runtime-key';
+
+    await send({ organizationId: 'tenant-a', server: 'server-b', worker: 2, execute: 'db.object.read' });
+    assert.equal(sent[0][1].apiKey, 'server-runtime-key');
+
+    let httpRequest;
+    environment.fetch = async (url, options) => {
+        httpRequest = { url, payload: JSON.parse(options.body) };
+        return { ok: true };
+    };
+    await send({ organizationId: 'tenant-a', server: 'server-b', worker: 2, transport: 'http', execute: 'db.object.read' });
+    assert.equal(httpRequest.url, 'https://server-b.cocreatejs.com:8001/');
+    assert.equal(httpRequest.payload.apiKey, 'server-runtime-key');
+});
+
+test('explicit client targeting and broadcast false remain scoped', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'client-target', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2, workers: [2]
+    });
+    const lookups = [];
+    environment.db.execute = async request => {
+        lookups.push(request);
+        return { object: [{
+            clientId: 'client-target', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2, workers: [2]
+        }] };
+    };
+
+    await send({ organizationId: 'tenant-a', client: 'client-target', execute: 'db.object.read' });
+    await send({ organizationId: 'tenant-b', broadcast: false, clientId: 'client-target', execute: 'db.object.update' });
+
+    assert.equal(lookups[0].organizationId, 'tenant-a');
+    assert.deepEqual(lookups[0].filter.query.clientId, 'client-target');
+    assert.equal(lookups[1].organizationId, 'tenant-b');
+    assert.deepEqual(lookups[1].filter.query, { active: true, clientId: 'client-target' });
+    assert.equal(sent.length, 2);
+});
