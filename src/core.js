@@ -155,6 +155,18 @@ export function createSend(environment) {
             throw new TypeError('Send payload must be an object.');
         }
 
+        const incomingServerId = payload.serverId;
+        const incomingWorkerId = payload.workerId;
+        const localWorker = environment.workerId ?? 0;
+        const receivedFromPeer = environment.id != null && incomingServerId != null &&
+            (String(incomingServerId) !== String(environment.id) ||
+                Number(incomingWorkerId ?? 0) !== Number(localWorker));
+        const resolvedWorker = payload.worker !== undefined && !Array.isArray(payload.worker) &&
+            (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
+            (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
+            Number(payload.worker) === Number(localWorker);
+        if (receivedFromPeer && resolvedWorker) return;
+
         payload = {
             ...payload,
             clusterId: environment.clusterId,
@@ -197,7 +209,14 @@ export function createSend(environment) {
                 if (resolveCluster || resolveServer) outgoing.cluster = client.clusterId;
                 if (resolveServer && !remoteCluster) outgoing.server = client.serverId;
             }
-            for (const workerId of remoteCluster || remoteServer ? destinations.slice(0, 1) : destinations) {
+            const entryDestinations = remoteCluster || remoteServer ? destinations.slice(0, 1) : destinations;
+            const remaining = receivedFromPeer
+                ? entryDestinations.filter(workerId =>
+                    !(client.serverId === environment.id && Number(workerId) === Number(localWorker)) &&
+                    !(String(client.serverId) === String(incomingServerId) &&
+                        Number(workerId) === Number(incomingWorkerId ?? 0)))
+                : entryDestinations;
+            for (const workerId of remaining) {
                 if (remoteCluster) clusters.add(client.clusterId);
                 if (remoteServer) servers.add(client.serverId);
                 const terminal = !remoteCluster && !remoteServer;

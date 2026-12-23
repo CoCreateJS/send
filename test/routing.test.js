@@ -129,3 +129,41 @@ test('cluster entry deliveries preserve unresolved server and worker selectors',
     assert.deepEqual(input.worker, [0, 2]);
     assert.notEqual(sent[0][1].worker, sent[1][1].worker);
 });
+
+test('a cluster entry distributes once to its servers and skips its own worker', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-entry', serverId: 'server-entry', clusterId: 'cluster-b', workers: [0, 1, 2]
+    }, { workerId: 1 });
+    environment.id = 'server-entry';
+    environment.clusterId = 'cluster-b';
+    environment.db.execute = async () => ({ object: [
+        { clientId: 'server-entry', serverId: 'server-entry', clusterId: 'cluster-b', workers: [0, 1, 2] },
+        { clientId: 'server-other', serverId: 'server-other', clusterId: 'cluster-b', workers: [0, 1, 2] }
+    ] });
+
+    await send({
+        organizationId: 'org', cluster: 'cluster-b', server: [], worker: [],
+        serverId: 'cluster-origin', workerId: 2, execute: 'db.object.update'
+    });
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.server, payload.worker]), [
+        ['server-entry', 0],
+        ['server-entry', 2],
+        ['server-other', []]
+    ]);
+    assert.equal(sent[2][1].host, 'server-other.cocreatejs.com:8000');
+});
+
+test('a resolved peer worker delivery terminates without sending again', async () => {
+    let lookups = 0;
+    const { send, sent, environment } = fixture({ clientId: 'server-a', serverId: 'server-a', workerId: 1 });
+    environment.db.execute = async () => { lookups++; return { object: [] }; };
+
+    await send({
+        organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: 1,
+        serverId: 'server-b', workerId: 2, execute: 'db.object.update'
+    });
+
+    assert.equal(lookups, 0);
+    assert.equal(sent.length, 0);
+});
