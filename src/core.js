@@ -3,6 +3,14 @@ export function createSend(environment) {
         throw new TypeError('Send.init requires an injected runtime object.');
     }
 
+    const specified = target => target !== undefined;
+    const all = target => Array.isArray(target) && target.length === 0;
+    const targets = target => !specified(target) ? undefined
+        : Array.isArray(target) ? target : [target];
+    const predicate = target => Array.isArray(target) ? { $in: target } : target;
+    const allOrganizationWorkers = ({ cluster, server, worker }) =>
+        all(cluster) && all(server) && all(worker);
+
     async function getClients(payload) {
         const {
             organizationId,
@@ -17,13 +25,6 @@ export function createSend(environment) {
 
         const query = {};
         let group;
-
-        const predicate = target => Array.isArray(target)
-            ? { $in: target }
-            : target;
-        const specified = target => target !== undefined;
-        const all = target => Array.isArray(target) && target.length === 0;
-        const allOrganizationWorkers = all(clusterTarget) && all(serverTarget) && all(workerTarget);
 
         if (broadcast === false) {
             if (!clientId) return [];
@@ -47,7 +48,7 @@ export function createSend(environment) {
 
             if (specified(clusterTarget)) {
                 if (!all(clusterTarget)) query.clusterId = predicate(clusterTarget);
-                else if (!allOrganizationWorkers) query.clusterId = { $ne: environment.clusterId };
+                else if (!allOrganizationWorkers(payload)) query.clusterId = { $ne: environment.clusterId };
                 if (!specified(serverTarget) && !specified(workerTarget) && !specified(clientTarget)) {
                     group = { key: 'clusterId', limit: 1 };
                 }
@@ -63,7 +64,7 @@ export function createSend(environment) {
 
             if (specified(workerTarget)) {
                 if (!all(workerTarget)) {
-                    query.workers = { $in: Array.isArray(workerTarget) ? workerTarget : [workerTarget] };
+                    query.workers = { $in: targets(workerTarget) };
                 }
             }
             }
@@ -162,11 +163,7 @@ export function createSend(environment) {
         };
 
         const clients = await getClients(payload);
-        const targets = payload.worker === undefined ? undefined
-            : Array.isArray(payload.worker) ? payload.worker : [payload.worker];
-        const allOrganizationWorkers = Array.isArray(payload.cluster) && payload.cluster.length === 0 &&
-            Array.isArray(payload.server) && payload.server.length === 0 &&
-            Array.isArray(payload.worker) && payload.worker.length === 0;
+        const workerTargets = targets(payload.worker);
         const requests = [];
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
@@ -176,12 +173,12 @@ export function createSend(environment) {
                 continue;
             }
             const origin = client.clientId === payload.clientId;
-            const workers = client.workers.filter(id => origin || !targets?.length || targets.includes(id));
+            const workers = client.workers.filter(id => origin || !workerTargets?.length || workerTargets.includes(id));
             const localWorker = environment.workerId ?? 0;
             const selected = origin
                 ? [client.serverId === environment.id && workers.includes(localWorker) ? localWorker : workers[0]].filter(id => id !== undefined)
-                : targets === undefined ? workers.slice(0, 1) : workers;
-            const destinations = allOrganizationWorkers
+                : workerTargets === undefined ? workers.slice(0, 1) : workers;
+            const destinations = allOrganizationWorkers(payload)
                 ? selected.filter(workerId => origin || client.serverId !== environment.id ||
                     Number(workerId) !== Number(localWorker))
                 : selected;
