@@ -8,6 +8,13 @@ export function createSend(environment) {
     const targets = target => !specified(target) ? undefined
         : Array.isArray(target) ? target : [target];
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
+    const matchesTarget = (target, value, numeric = false) => {
+        if (target === undefined) return true;
+        const matches = candidate => numeric
+            ? Number(candidate) === Number(value)
+            : String(candidate) === String(value);
+        return Array.isArray(target) ? target.length === 0 || target.some(matches) : matches(target);
+    }
     function localWorkerIds(target) {
         if (target !== undefined && !Array.isArray(target)) return [target];
         if (Array.isArray(target) && target.length) return target;
@@ -96,7 +103,34 @@ export function createSend(environment) {
         return recipients;
     }
 
+    async function getNativeHolders(payload) {
+        if (payload.broadcast === false || !payload.awareness?.length) return [];
+        const result = await environment.db.execute({
+            execute: 'db.object.read',
+            organizationId: payload.organizationId,
+            storage: 'system',
+            database: 'awareness',
+            array: 'leaf',
+            filter: {
+                query: { resourceId: { $in: payload.awareness }, kind: 'leaf' },
+                limit: 0
+            }
+        }, { send: false });
+        return result.object || [];
+    }
+
+    function transportPayload(payload) {
+        if (!payload.awareness?.length || !Array.isArray(payload.object)) return payload;
+        return {
+            ...payload,
+            object: payload.object.map(object => object && typeof object === 'object'
+                ? Object.fromEntries(Object.entries(object))
+                : object)
+        };
+    }
+
     async function sendToClient(client, payload) {
+        payload = transportPayload(payload);
         if (client.serverId === environment.id &&
             Number(client.workerId ?? 0) === Number(environment.workerId ?? 0)) {
             const sockets = environment.socket.organizations
@@ -169,7 +203,7 @@ export function createSend(environment) {
 
         const localServer = payload.cluster === environment.clusterId && payload.server === environment.id;
         const localWorkers = hierarchical && localServer ? localWorkerIds(payload.worker) : undefined;
-        const clients = localWorkers === undefined
+        const logicalClients = localWorkers === undefined
             ? await getClients(payload)
             : localWorkers.length ? [{
                 clientId: environment.id,
@@ -178,6 +212,37 @@ export function createSend(environment) {
                 type: 'server',
                 workers: localWorkers
             }] : [];
+        const nativeHolders = await getNativeHolders(payload);
+        const nativeDestinations = new Map();
+        const sourceServerId = receivedFromPeer ? incomingServerId : environment.id;
+        const sourceWorkerId = Number(receivedFromPeer ? incomingWorkerId ?? 0 : localWorker);
+        for (const holder of nativeHolders) {
+            const serverId = holder.serverId;
+            const clusterId = holder.clusterId;
+            const workerId = Number(holder.workerId ?? 0);
+            if (serverId == null || !Number.isSafeInteger(workerId) ||
+                !payload.awareness.includes(holder.resourceId) ||
+                !matchesTarget(payload.cluster, clusterId) ||
+                !matchesTarget(payload.server, serverId) ||
+                !matchesTarget(payload.worker, workerId, true)) continue;
+            if ((String(serverId) === String(environment.id) && workerId === Number(localWorker)) ||
+                (receivedFromPeer && String(serverId) === String(sourceServerId) && workerId === sourceWorkerId)) continue;
+            if (String(serverId) === String(environment.id)) {
+                const memberIds = localWorkerIds();
+                if (Array.isArray(memberIds) && !memberIds.some(id => Number(id) === workerId)) continue;
+            }
+            const key = JSON.stringify([clusterId ?? null, String(serverId), workerId]);
+            if (!nativeDestinations.has(key)) nativeDestinations.set(key, {
+                clientId: serverId,
+                serverId,
+                clusterId,
+                workerId,
+                workers: [workerId],
+                type: 'server',
+                native: true
+            });
+        }
+        const clients = [...logicalClients, ...nativeDestinations.values()];
         const workerTargets = targets(payload.worker);
         const requests = [];
         const resolveCluster = hierarchical && Array.isArray(payload.cluster);

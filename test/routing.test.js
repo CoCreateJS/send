@@ -305,6 +305,101 @@ test('Awareness recipients are delivered directly without worker expansion', asy
     assert.deepEqual(sent[0][1].awareness, ['leaf-a']);
 });
 
+test('native Awareness leaf holders are merged, filtered by worker membership, and deduplicated', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1, workerIds: [1, 2] }
+    );
+    const awareness = ['leaf-a', 'leaf-b'];
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        if (request.array === 'clients') return { object: [{
+            clientId: 'browser-c', serverId: 'server-c', clusterId: 'cluster-c', workerId: 5, workers: [5]
+        }] };
+        return { object: [
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+            { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
+            { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
+            { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 4 }
+        ] };
+    };
+
+    await send({ organizationId: 'org', awareness, execute: 'db.object.update' });
+
+    assert.deepEqual(queries.map(request => request.array), ['clients', 'leaf']);
+    assert.deepEqual(queries[1].filter.query, { resourceId: { $in: awareness }, kind: 'leaf' });
+    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
+        ['server-c.cocreatejs.com:8004', 5],
+        ['localhost:8001', 2],
+        ['server-b.cocreatejs.com:8002', 3],
+        ['server-b.cocreatejs.com:8003', 4]
+    ]);
+    assert.ok(sent.every(([, payload]) => !Object.hasOwn(payload, 'native')));
+    assert.ok(sent.every(([, payload]) => payload.awareness === awareness));
+});
+
+test('native Awareness holders exclude the receiving worker, the source worker, and unconfigured local workers', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 2, workerIds: [1, 2] }
+    );
+    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
+    ] } : { object: [] };
+
+    await send({
+        organizationId: 'org', awareness: ['leaf-a'], serverId: 'server-a', workerId: 1,
+        execute: 'db.object.update'
+    });
+
+    assert.equal(sent.length, 0);
+});
+
+test('native Awareness holders respect explicit cluster, server, and worker selectors', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1, workerIds: [1, 2] }
+    );
+    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-c', clusterId: 'cluster-c', workerId: 4 }
+    ] } : { object: [] };
+
+    await send({
+        organizationId: 'org', awareness: ['leaf-a'], cluster: 'cluster-b', server: 'server-b', worker: [3],
+        execute: 'db.object.update'
+    });
+
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][1].host, 'server-b.cocreatejs.com:8002');
+    assert.equal(sent[0][1].worker, 3);
+});
+
+test('native Awareness transport keeps document fields and strips enumerable Leaf symbols', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1, workerIds: [1, 2] }
+    );
+    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+        { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
+    ] } : { object: [] };
+    const internal = Symbol('leaf-internal');
+    const document = { uuid: 'org-leaf', value: 7 };
+    Object.defineProperty(document, internal, { value: true, enumerable: true });
+
+    await send({ organizationId: 'org', awareness: ['leaf-a'], object: [document], execute: 'db.object.update' });
+
+    assert.deepEqual(sent[0][1].object, [{ uuid: 'org-leaf', value: 7 }]);
+    assert.deepEqual(Object.getOwnPropertySymbols(sent[0][1].object[0]), []);
+    assert.equal(document[internal], true);
+});
+
 test('request and response sends stay direct and aggregate recipient results', async () => {
     const { send, sent, environment } = fixture({
         clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
