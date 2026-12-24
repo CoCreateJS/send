@@ -41,6 +41,8 @@ export function createSend(environment) {
             Object.assign(query, { active: true, clientId });
         } else if (awareness?.length) {
             query.resourceId = { $in: awareness };
+            query.serverId = environment.id;
+            query.workerId = environment.workerId ?? 0;
             group = { key: 'clientId', limit: 1 };
         } else {
             query.active = true;
@@ -115,6 +117,27 @@ export function createSend(environment) {
                 query: { resourceId: { $in: payload.awareness }, kind: 'leaf' },
                 limit: 0
             }
+        }, { send: false });
+        return result.object || [];
+    }
+
+    async function getServerInstances(payload) {
+        if (payload.broadcast === false || !payload.awareness?.length) return [];
+        const query = { active: true, type: 'server' };
+        if (specified(payload.cluster)) {
+            if (!all(payload.cluster)) query.clusterId = predicate(payload.cluster);
+        } else if (all(payload.server) || specified(payload.worker)) {
+            query.clusterId = environment.clusterId;
+        }
+        if (specified(payload.server) && !all(payload.server)) query.serverId = predicate(payload.server);
+        else if (!specified(payload.server) && specified(payload.worker)) query.serverId = environment.id;
+        if (specified(payload.worker) && !all(payload.worker)) query.workers = { $in: targets(payload.worker) };
+
+        const result = await environment.db.execute({
+            execute: 'db.object.read',
+            organizationId: payload.organizationId,
+            array: 'clients',
+            filter: { query, limit: 0 }
         }, { send: false });
         return result.object || [];
     }
@@ -213,36 +236,41 @@ export function createSend(environment) {
                 workers: localWorkers
             }] : [];
         const nativeHolders = await getNativeHolders(payload);
-        const nativeDestinations = new Map();
+        const serverInstances = await getServerInstances(payload);
+        const serverDestinations = new Map();
         const sourceServerId = receivedFromPeer ? incomingServerId : environment.id;
         const sourceWorkerId = Number(receivedFromPeer ? incomingWorkerId ?? 0 : localWorker);
-        for (const holder of nativeHolders) {
-            const serverId = holder.serverId;
-            const clusterId = holder.clusterId;
-            const workerId = Number(holder.workerId ?? 0);
+        const addServerDestination = (serverId, clusterId, workerId) => {
+            workerId = Number(workerId ?? 0);
             if (serverId == null || !Number.isSafeInteger(workerId) ||
-                !payload.awareness.includes(holder.resourceId) ||
                 !matchesTarget(payload.cluster, clusterId) ||
                 !matchesTarget(payload.server, serverId) ||
-                !matchesTarget(payload.worker, workerId, true)) continue;
+                !matchesTarget(payload.worker, workerId, true)) return;
             if ((String(serverId) === String(environment.id) && workerId === Number(localWorker)) ||
-                (receivedFromPeer && String(serverId) === String(sourceServerId) && workerId === sourceWorkerId)) continue;
+                (receivedFromPeer && String(serverId) === String(sourceServerId) && workerId === sourceWorkerId)) return;
             if (String(serverId) === String(environment.id)) {
                 const memberIds = localWorkerIds();
-                if (Array.isArray(memberIds) && !memberIds.some(id => Number(id) === workerId)) continue;
+                if (Array.isArray(memberIds) && !memberIds.some(id => Number(id) === workerId)) return;
             }
             const key = JSON.stringify([clusterId ?? null, String(serverId), workerId]);
-            if (!nativeDestinations.has(key)) nativeDestinations.set(key, {
+            if (!serverDestinations.has(key)) serverDestinations.set(key, {
                 clientId: serverId,
                 serverId,
                 clusterId,
                 workerId,
                 workers: [workerId],
                 type: 'server',
-                native: true
             });
+        };
+        for (const server of serverInstances) {
+            const workers = Array.isArray(server.workers) ? server.workers : [server.workerId ?? server.clientInfo?.workerId ?? 0];
+            for (const workerId of workers) addServerDestination(server.serverId, server.clusterId, workerId);
         }
-        const clients = [...logicalClients, ...nativeDestinations.values()];
+        for (const holder of nativeHolders) {
+            if (!payload.awareness.includes(holder.resourceId)) continue;
+            addServerDestination(holder.serverId, holder.clusterId, holder.workerId);
+        }
+        const clients = [...logicalClients, ...serverDestinations.values()];
         const workerTargets = targets(payload.worker);
         const requests = [];
         const resolveCluster = hierarchical && Array.isArray(payload.cluster);
