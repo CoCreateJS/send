@@ -35,19 +35,33 @@ export function createSend(environment) {
 
         const query = {};
         let group;
+        let nativeHolders = [];
 
         if (broadcast === false) {
-            if (!clientId) return [];
+            if (!clientId) return { clients: [], nativeHolders };
             Object.assign(query, { active: true, clientId });
         } else if (awareness?.length) {
             query.resourceId = { $in: awareness };
             query.serverId = environment.id;
             query.workerId = environment.workerId ?? 0;
             group = { key: 'clientId', limit: 1 };
+
+            const result = await environment.db.execute({
+                execute: 'db.object.read',
+                organizationId,
+                storage: 'system',
+                database: 'awareness',
+                array: 'leaf',
+                filter: {
+                    query: { resourceId: { $in: awareness }, kind: 'leaf' },
+                    limit: 0
+                }
+            }, { send: false });
+            nativeHolders = result.object || [];
         } else {
             query.active = true;
             if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) {
-                if (!clientId) return [];
+                if (!clientId) return { clients: [], nativeHolders };
                 query.clientId = clientId;
             } else {
                 if (specified(clientTarget)) {
@@ -85,8 +99,19 @@ export function createSend(environment) {
             }
         }, { send: false });
 
-        const clients = result.object || [];
-        if (!clientId) return clients;
+        let clients = result.object || [];
+        const membership = broadcast !== false && !awareness?.length &&
+            [clusterTarget, serverTarget, workerTarget].some(specified) && !specified(clientTarget);
+        if (membership) {
+            const workerIds = localWorkerIds();
+            if (Array.isArray(workerIds)) {
+                clients = clients.map(client => client.serverId === environment.id && Array.isArray(client.workers)
+                    ? { ...client, workers: client.workers.filter(workerId =>
+                        workerIds.some(id => Number(id) === Number(workerId))) }
+                    : client);
+            }
+        }
+        if (!clientId) return { clients, nativeHolders };
 
         // The originating logical client receives one acknowledgement regardless of fan-out.
         const origin = clients.filter(client => client.clientId === clientId);
@@ -102,44 +127,7 @@ export function createSend(environment) {
         const selected = local || origin[0];
         const recipients = clients.filter(client => client.clientId !== clientId);
         if (selected) recipients.unshift(selected);
-        return recipients;
-    }
-
-    async function getNativeHolders(payload) {
-        if (payload.broadcast === false || !payload.awareness?.length) return [];
-        const result = await environment.db.execute({
-            execute: 'db.object.read',
-            organizationId: payload.organizationId,
-            storage: 'system',
-            database: 'awareness',
-            array: 'leaf',
-            filter: {
-                query: { resourceId: { $in: payload.awareness }, kind: 'leaf' },
-                limit: 0
-            }
-        }, { send: false });
-        return result.object || [];
-    }
-
-    async function getServerInstances(payload) {
-        if (payload.broadcast === false || !payload.awareness?.length) return [];
-        const query = { active: true, type: 'server' };
-        if (specified(payload.cluster)) {
-            if (!all(payload.cluster)) query.clusterId = predicate(payload.cluster);
-        } else if (all(payload.server) || specified(payload.worker)) {
-            query.clusterId = environment.clusterId;
-        }
-        if (specified(payload.server) && !all(payload.server)) query.serverId = predicate(payload.server);
-        else if (!specified(payload.server) && specified(payload.worker)) query.serverId = environment.id;
-        if (specified(payload.worker) && !all(payload.worker)) query.workers = { $in: targets(payload.worker) };
-
-        const result = await environment.db.execute({
-            execute: 'db.object.read',
-            organizationId: payload.organizationId,
-            array: 'clients',
-            filter: { query, limit: 0 }
-        }, { send: false });
-        return result.object || [];
+        return { clients: recipients, nativeHolders };
     }
 
     function transportPayload(payload) {
@@ -226,17 +214,17 @@ export function createSend(environment) {
 
         const localServer = payload.cluster === environment.clusterId && payload.server === environment.id;
         const localWorkers = hierarchical && localServer ? localWorkerIds(payload.worker) : undefined;
-        const logicalClients = localWorkers === undefined
+        const discovered = localWorkers === undefined
             ? await getClients(payload)
-            : localWorkers.length ? [{
+            : { clients: localWorkers.length ? [{
                 clientId: environment.id,
                 serverId: environment.id,
                 clusterId: environment.clusterId,
                 type: 'server',
                 workers: localWorkers
-            }] : [];
-        const nativeHolders = await getNativeHolders(payload);
-        const serverInstances = await getServerInstances(payload);
+            }] : [], nativeHolders: [] };
+        const logicalClients = discovered.clients;
+        const nativeHolders = discovered.nativeHolders;
         const serverDestinations = new Map();
         const sourceServerId = receivedFromPeer ? incomingServerId : environment.id;
         const sourceWorkerId = Number(receivedFromPeer ? incomingWorkerId ?? 0 : localWorker);
@@ -248,10 +236,6 @@ export function createSend(environment) {
                 !matchesTarget(payload.worker, workerId, true)) return;
             if ((String(serverId) === String(environment.id) && workerId === Number(localWorker)) ||
                 (receivedFromPeer && String(serverId) === String(sourceServerId) && workerId === sourceWorkerId)) return;
-            if (String(serverId) === String(environment.id)) {
-                const memberIds = localWorkerIds();
-                if (Array.isArray(memberIds) && !memberIds.some(id => Number(id) === workerId)) return;
-            }
             const key = JSON.stringify([clusterId ?? null, String(serverId), workerId]);
             if (!serverDestinations.has(key)) serverDestinations.set(key, {
                 clientId: serverId,
@@ -262,10 +246,6 @@ export function createSend(environment) {
                 type: 'server',
             });
         };
-        for (const server of serverInstances) {
-            const workers = Array.isArray(server.workers) ? server.workers : [server.workerId ?? server.clientInfo?.workerId ?? 0];
-            for (const workerId of workers) addServerDestination(server.serverId, server.clusterId, workerId);
-        }
         for (const holder of nativeHolders) {
             if (!payload.awareness.includes(holder.resourceId)) continue;
             addServerDestination(holder.serverId, holder.clusterId, holder.workerId);
