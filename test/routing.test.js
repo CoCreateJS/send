@@ -315,7 +315,65 @@ test('Awareness recipients are delivered directly without worker expansion', asy
     assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['leaf-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, worker: 1 }]);
 });
 
-test('server membership and repeated native registrations resolve once per server worker', async () => {
+test('nonempty Awareness is exclusive and empty holder results do not add membership destinations', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        return { object: [] };
+    };
+
+    await send({ organizationId: 'org', awareness: ['leaf-unheld'], cluster: [], server: [], worker: [], execute: 'db.object.update' });
+
+    assert.equal(queries.length, 2);
+    assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'leaf']));
+    assert.equal(sent.length, 0);
+});
+
+test('empty, null, and undefined Awareness use ordinary selector discovery', async () => {
+    for (const [label, awareness] of [['empty', []], ['null', null], ['undefined', undefined]]) {
+        const { send, sent, environment } = fixture({ clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [2] });
+        const queries = [];
+        environment.db.execute = async request => {
+            queries.push(request);
+            return { object: [{
+                clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b',
+                type: 'server', active: true, workers: [2]
+            }] };
+        };
+
+        await send({ organizationId: 'org', awareness, server: 'server-b', worker: [2], execute: `db.object.read.${label}` });
+
+        assert.equal(queries.length, 1, `${label}: expected one ordinary membership query`);
+        assert.equal(queries[0].storage, undefined, `${label}: unexpected Awareness scope`);
+        assert.deepEqual(queries[0].filter.query, {
+            active: true, type: 'server', clusterId: 'cluster-a', serverId: 'server-b', workers: { $in: [2] }
+        });
+        assert.equal(sent.length, 1, `${label}: ordinary recipient was not selected`);
+    }
+});
+
+test('ordinary membership fanout filters local workers through current Config membership', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 2, 3] }, {
+        workerId: 1, workerIds: [1, 2]
+    });
+    let discovery;
+    environment.db.execute = async request => {
+        discovery = request;
+        return { object: [{
+            clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a',
+            type: 'server', active: true, workers: [1, 2, 3]
+        }] };
+    };
+
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [], request: true, execute: 'db.object.read' });
+
+    assert.equal(discovery.filter.query.type, 'server');
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [1, 2]);
+});
+
+test('Awareness discovery groups repeated native registrations without querying membership', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1, workerIds: [1, 2] }
@@ -328,23 +386,21 @@ test('server membership and repeated native registrations resolve once per serve
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
             { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 }
         ] };
-        if (request.filter.query.type === 'server') return { object: [
-            { clientId: 'server-a', type: 'server', active: true, serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 2] },
-            { clientId: 'server-b', type: 'server', active: true, serverId: 'server-b', clusterId: 'cluster-b', workers: [3] }
-        ] };
         return { object: [] };
     };
 
     await send({ organizationId: 'org', awareness: ['leaf-a', 'leaf-b'], execute: 'db.object.update' });
 
-    assert.deepEqual(queries.map(request => request.filter.query.type || request.array), ['clients', 'leaf', 'server']);
+    assert.equal(queries.length, 2);
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'leaf']));
+    assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8001', 2],
         ['server-b.cocreatejs.com:8002', 3]
     ]);
 });
 
-test('multiple logical clients on one worker remain individually notified while server membership is grouped', async () => {
+test('multiple logical clients stay individually notified and native holders route other workers', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1, workerIds: [1, 2] }
@@ -356,13 +412,12 @@ test('multiple logical clients on one worker remain individually notified while 
         ['browser-two', new Map([['socket-two', { id: 'socket-two' }]])]
     ]) });
     environment.db.execute = async request => {
-        if (request.array === 'leaf') return { object: [] };
+        if (request.array === 'leaf') return { object: [
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
+        ] };
         if (request.filter.query.resourceId) return { object: [
             { clientId: 'browser-one', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
             { clientId: 'browser-two', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
-        ] };
-        if (request.filter.query.type === 'server') return { object: [
-            { clientId: 'server-a', type: 'server', active: true, serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 2] }
         ] };
         return { object: [] };
     };
@@ -373,14 +428,43 @@ test('multiple logical clients on one worker remain individually notified while 
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [['localhost:8001', 2]]);
 });
 
-test('server instances without logical clients are discovered through membership', async () => {
+test('originating client acknowledgement remains a narrow exception to Awareness discovery', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const notifications = [];
+    const logicalSockets = new Map([
+        ['origin-client', new Map([['origin-socket', { id: 'origin-socket' }]])],
+        ['other-client', new Map([['other-socket', { id: 'other-socket' }]])]
+    ]);
+    environment.socket.organizations.set('org', { clients: logicalSockets });
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        if (request.array === 'leaf') return { object: [] };
+        if (request.storage === 'system') return { object: [
+            { clientId: 'other-client', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
+        ] };
+        return { object: [{
+            clientId: 'origin-client', serverId: 'server-a', clusterId: 'cluster-a', workers: [1]
+        }] };
+    };
+    environment.socket.send = async (sockets, payload) => notifications.push({ sockets, payload });
+
+    await send({ organizationId: 'org', awareness: ['leaf-a'], clientId: 'origin-client', execute: 'db.object.update' });
+
+    assert.equal(queries.length, 3);
+    assert.deepEqual(queries[2].filter.query, { active: true, clientId: 'origin-client' });
+    assert.deepEqual(notifications.map(({ sockets }) => sockets[0].id), ['origin-socket', 'other-socket']);
+});
+
+test('native resource holders route workers without logical clients', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1, workerIds: [1, 2] }
     );
     environment.db.execute = async request => {
-        if (request.filter.query.type === 'server') return { object: [
-            { clientId: 'server-b', type: 'server', active: true, serverId: 'server-b', clusterId: 'cluster-b', workers: [2, 3] }
+        if (request.array === 'leaf') return { object: [
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2 },
+            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 }
         ] };
         return { object: [] };
     };
@@ -393,7 +477,7 @@ test('server instances without logical clients are discovered through membership
     ]);
 });
 
-test('native Awareness leaf holders are merged, filtered by worker membership, and deduplicated', async () => {
+test('native Awareness holders use compound destination grouping without local membership filtering', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1, workerIds: [1, 2] }
@@ -411,17 +495,17 @@ test('native Awareness leaf holders are merged, filtered by worker membership, a
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 4 }
         ] };
-        if (request.filter.query.type === 'server') return { object: [] };
-        if (request.filter.query.resourceId) return { object: [] };
         return { object: [] };
     };
 
     await send({ organizationId: 'org', awareness, execute: 'db.object.update' });
 
-    assert.deepEqual(queries.map(request => request.array), ['clients', 'leaf', 'clients']);
-    assert.deepEqual(queries[1].filter.query, { resourceId: { $in: awareness }, kind: 'leaf' });
+    assert.equal(queries.length, 2);
+    const leafQuery = queries.find(request => request.array === 'leaf');
+    assert.deepEqual(leafQuery.filter.query, { resourceId: { $in: awareness }, kind: 'leaf' });
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8001', 2],
+        ['localhost:8000', 0],
         ['server-b.cocreatejs.com:8002', 3],
         ['server-b.cocreatejs.com:8003', 4]
     ]);
@@ -429,7 +513,7 @@ test('native Awareness leaf holders are merged, filtered by worker membership, a
     assert.ok(sent.every(([, payload]) => payload.awareness === awareness));
 });
 
-test('native Awareness holders exclude the receiving worker, the source worker, and unconfigured local workers', async () => {
+test('Awareness holders exclude source and receiver but allow stale local worker identities to reach transport', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 2, workerIds: [1, 2] }
@@ -445,7 +529,7 @@ test('native Awareness holders exclude the receiving worker, the source worker, 
         execute: 'db.object.update'
     });
 
-    assert.equal(sent.length, 0);
+    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [['localhost:8000', 0]]);
 });
 
 test('native Awareness holders respect explicit cluster, server, and worker selectors', async () => {
@@ -492,22 +576,28 @@ test('request and response sends stay direct and aggregate recipient results', a
         clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
     });
     let discovery;
+    const uuid = 'caller-generated-multi-request';
     environment.db.execute = async request => {
         discovery = request;
-        return { object: [{
-            clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [0, 1, 2]
-        }] };
+        return { object: [
+            { clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', type: 'server', active: true, workers: [1, 2] },
+            { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', type: 'server', active: true, workers: [3, 6] }
+        ] };
     };
 
     const result = await send({
         organizationId: 'tenant-a', cluster: [], server: [], worker: [], request: true,
-        execute: 'db.object.read'
+        uuid, execute: 'db.object.read'
     });
 
     assert.equal(discovery.organizationId, 'tenant-a');
-    assert.equal(sent.length, 3);
-    assert.deepEqual(sent.map(([, payload]) => payload.worker), [0, 1, 2]);
-    assert.equal(result.length, 3);
+    assert.deepEqual(discovery.filter.query, { active: true, type: 'server' });
+    assert.equal(sent.length, 4);
+    assert.deepEqual(sent.map(([, payload]) => [payload.worker, payload.uuid]), [
+        [1, uuid], [2, uuid], [3, uuid], [6, uuid]
+    ]);
+    assert.equal(result.length, 4);
+    assert.ok(result.every(response => response.uuid === uuid));
 });
 
 test('peer Socket and HTTP sends forward the runtime API key', async () => {
