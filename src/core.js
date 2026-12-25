@@ -179,7 +179,7 @@ export function createSend(environment) {
         const port = `:${basePort + Math.max(0, workerId)}`;
 
         payload.host = `${hostname}${port}`;
-        payload.apiKey = payload.apiKey || environment.apiKey;
+        payload.apiKey ??= environment.apiKey;
         if (payload.transport === 'http') {
             return environment.fetch(`https://${payload.host}/`, {
                 method: 'POST',

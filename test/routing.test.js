@@ -619,6 +619,18 @@ test('peer Socket and HTTP sends forward the runtime API key', async () => {
     assert.equal(httpRequest.payload.apiKey, 'server-runtime-key');
 });
 
+test('peer Send preserves an explicitly supplied empty API key', async () => {
+    const { send, sent, environment } = fixture({
+        clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2
+    });
+    environment.apiKey = 'server-runtime-key';
+
+    await send({ organizationId: 'tenant-a', server: 'server-b', worker: 2, apiKey: '', execute: 'db.object.read' });
+
+    assert.equal(Object.hasOwn(sent[0][1], 'apiKey'), true);
+    assert.equal(sent[0][1].apiKey, '');
+});
+
 test('explicit client targeting and broadcast false remain scoped', async () => {
     const { send, sent, environment } = fixture({
         clientId: 'client-target', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2, workers: [2]
