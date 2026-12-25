@@ -63,7 +63,7 @@ function createNetwork(records) {
                             const destinationServerId = host === 'localhost'
                                 ? environment.id
                                 : host.slice(0, -'.cocreatejs.com'.length);
-                            const destinationWorkerId = port - 8000 + 1;
+                            const destinationWorkerId = port - 8000;
                             const destination = `${destinationServerId}:${destinationWorkerId}`;
                             deliveries.push({ source: key, destination, payload });
                             executions.set(destination, (executions.get(destination) || 0) + 1);

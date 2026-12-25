@@ -32,7 +32,7 @@ test('same-worker target reuses the local socket', async () => {
 test('same-server worker routing uses localhost and the destination listener port', async () => {
     const { send, sent } = fixture({ clientId: 'server-a', serverId: 'server-a', workerId: 2 });
     await send({ organizationId: 'org', server: 'server-a', worker: 2, execute: 'db.object.read' });
-    assert.equal(sent[0][1].host, 'localhost:8001');
+    assert.equal(sent[0][1].host, 'localhost:8002');
 });
 
 test('local worker fan-out reads noncontiguous IDs from Config without DB discovery', async () => {
@@ -46,7 +46,7 @@ test('local worker fan-out reads noncontiguous IDs from Config without DB discov
 
     assert.equal(lookups, 0);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [1, 3]);
-    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8000', 'localhost:8002']);
+    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8001', 'localhost:8003']);
 });
 
 test('local populated and scalar worker selectors route directly without discovery', async () => {
@@ -61,7 +61,7 @@ test('local populated and scalar worker selectors route directly without discove
 
     assert.equal(lookups, 0);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [3, 3]);
-    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8002', 'localhost:8002']);
+    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8003', 'localhost:8003']);
 });
 
 test('undefined local selector uses current Config membership and zero-fork self stays local', async () => {
@@ -126,13 +126,13 @@ test('local worker IDs are retrieved on demand for each distribution', async () 
 
     assert.equal(configReads, 2);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [2, 4]);
-    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8001', 'localhost:8003']);
+    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8002', 'localhost:8004']);
 });
 
 test('remote routing uses server UUID under infrastructure host and preserves resolved scope', async () => {
     const { send, sent } = fixture({ clientId: 'server-b', serverId: 'server-b', workerId: 2, host: 'dev.org.example' });
     await send({ organizationId: 'org', server: 'server-b', worker: 2, storage: 'production', database: 'app', execute: 'db.object.read' });
-    assert.equal(sent[0][1].host, 'server-b.cocreatejs.com:8001');
+    assert.equal(sent[0][1].host, 'server-b.cocreatejs.com:8002');
     assert.equal(sent[0][1].storage, 'production');
     assert.equal(sent[0][1].database, 'app');
 });
@@ -150,10 +150,10 @@ test('combined empty selectors query every organization server and omit only the
 
     assert.deepEqual(query, { active: true, type: 'server' });
     assert.deepEqual(sent.map(([, payload]) => payload.host), [
-        'localhost:8000',
         'localhost:8001',
-        'server-b.cocreatejs.com:8000',
-        'server-b.cocreatejs.com:8001'
+        'localhost:8002',
+        'server-b.cocreatejs.com:8001',
+        'server-b.cocreatejs.com:8002'
     ]);
     assert.ok(sent.every(([, payload]) => !Object.hasOwn(payload, 'awareness')));
 });
@@ -395,8 +395,8 @@ test('Awareness discovery groups repeated native registrations without querying 
     assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'leaf']));
     assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
-        ['localhost:8001', 2],
-        ['server-b.cocreatejs.com:8002', 3]
+        ['localhost:8002', 2],
+        ['server-b.cocreatejs.com:8003', 3]
     ]);
 });
 
@@ -425,7 +425,7 @@ test('multiple logical clients stay individually notified and native holders rou
     await send({ organizationId: 'org', awareness: ['leaf-a'], execute: 'db.object.update' });
 
     assert.deepEqual(notifications.map(item => item.sockets.map(socket => socket.id)), [['socket-one'], ['socket-two']]);
-    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [['localhost:8001', 2]]);
+    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [['localhost:8002', 2]]);
 });
 
 test('originating client acknowledgement remains a narrow exception to Awareness discovery', async () => {
@@ -472,8 +472,8 @@ test('native resource holders route workers without logical clients', async () =
     await send({ organizationId: 'org', awareness: ['leaf-a'], execute: 'db.object.update' });
 
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
-        ['server-b.cocreatejs.com:8001', 2],
-        ['server-b.cocreatejs.com:8002', 3]
+        ['server-b.cocreatejs.com:8002', 2],
+        ['server-b.cocreatejs.com:8003', 3]
     ]);
 });
 
@@ -504,10 +504,10 @@ test('native Awareness holders use compound destination grouping without local m
     const leafQuery = queries.find(request => request.array === 'leaf');
     assert.deepEqual(leafQuery.filter.query, { resourceId: { $in: awareness }, kind: 'leaf' });
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
-        ['localhost:8001', 2],
+        ['localhost:8002', 2],
         ['localhost:8000', 0],
-        ['server-b.cocreatejs.com:8002', 3],
-        ['server-b.cocreatejs.com:8003', 4]
+        ['server-b.cocreatejs.com:8003', 3],
+        ['server-b.cocreatejs.com:8004', 4]
     ]);
     assert.ok(sent.every(([, payload]) => !Object.hasOwn(payload, 'native')));
     assert.ok(sent.every(([, payload]) => payload.awareness === awareness));
@@ -548,7 +548,7 @@ test('native Awareness holders respect explicit cluster, server, and worker sele
     });
 
     assert.equal(sent.length, 1);
-    assert.equal(sent[0][1].host, 'server-b.cocreatejs.com:8002');
+    assert.equal(sent[0][1].host, 'server-b.cocreatejs.com:8003');
     assert.equal(sent[0][1].worker, 3);
 });
 
@@ -615,7 +615,7 @@ test('peer Socket and HTTP sends forward the runtime API key', async () => {
         return { ok: true };
     };
     await send({ organizationId: 'tenant-a', server: 'server-b', worker: 2, transport: 'http', execute: 'db.object.read' });
-    assert.equal(httpRequest.url, 'https://server-b.cocreatejs.com:8001/');
+    assert.equal(httpRequest.url, 'https://server-b.cocreatejs.com:8002/');
     assert.equal(httpRequest.payload.apiKey, 'server-runtime-key');
 });
 
@@ -653,8 +653,8 @@ test('ordinary organization fanout uses runtime local membership independently o
         ] });
         await send({ organizationId: 'org', cluster: [], server: [], worker: [] });
         assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
-            ['localhost:8001', 2],
-            ['server-b.cocreatejs.com:8002', []]
+            ['localhost:8002', 2],
+            ['server-b.cocreatejs.com:8003', []]
         ]);
     }
 });

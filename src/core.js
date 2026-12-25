@@ -176,7 +176,7 @@ export function createSend(environment) {
         const basePort = Number(environment.config?.get?.('ports.workerBase') ??
             environment.config?.get?.('ports')?.workerBase ?? environment.config?.ports?.workerBase ?? 8000);
         const workerId = Number(client.workerId ?? 0);
-        const port = `:${basePort + Math.max(0, workerId - 1)}`;
+        const port = `:${basePort + Math.max(0, workerId)}`;
 
         payload.host = `${hostname}${port}`;
         payload.apiKey = payload.apiKey || environment.apiKey;
