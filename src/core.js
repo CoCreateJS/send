@@ -105,10 +105,17 @@ export function createSend(environment) {
         if (membership) {
             const workerIds = localWorkerIds();
             if (Array.isArray(workerIds)) {
-                clients = clients.map(client => client.serverId === environment.id && Array.isArray(client.workers)
-                    ? { ...client, workers: client.workers.filter(workerId =>
-                        workerIds.some(id => Number(id) === Number(workerId))) }
-                    : client);
+                clients = clients.filter(client => client.serverId !== environment.id);
+                if (matchesTarget(query.clusterId === undefined ? undefined : clusterTarget ?? environment.clusterId, environment.clusterId) &&
+                    matchesTarget(query.serverId === undefined ? undefined : serverTarget ?? environment.id, environment.id)) {
+                    clients.unshift({
+                        clientId: environment.id,
+                        serverId: environment.id,
+                        clusterId: environment.clusterId,
+                        type: 'server',
+                        workers: workerIds
+                    });
+                }
             }
         }
         if (!clientId) return { clients, nativeHolders };
