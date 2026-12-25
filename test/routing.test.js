@@ -640,3 +640,76 @@ test('explicit client targeting and broadcast false remain scoped', async () => 
     assert.deepEqual(lookups[1].filter.query, { active: true, clientId: 'client-target' });
     assert.equal(sent.length, 2);
 });
+
+test('ordinary organization fanout uses runtime local membership independently of presence', async () => {
+    for (const workers of [undefined, [1], [1, 2, 9]]) {
+        const { send, sent, environment } = fixture(
+            { clientId: 'unused', serverId: 'unused', workerId: 0 },
+            { workerId: 1, workerIds: [1, 2] }
+        );
+        environment.db.execute = async () => ({ object: [
+            ...(workers ? [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers }] : []),
+            { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [3] }
+        ] });
+        await send({ organizationId: 'org', cluster: [], server: [], worker: [] });
+        assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
+            ['localhost:8001', 2],
+            ['server-b.cocreatejs.com:8002', []]
+        ]);
+    }
+});
+
+test('runtime membership respects ordinary destination constraints', async () => {
+    for (const [selectors, expected] of [
+        [{ cluster: [], server: [], worker: [2] }, [2]],
+        [{ cluster: [], server: [], worker: [9] }, []],
+        [{ cluster: 'cluster-b', server: [], worker: [] }, []],
+        [{ cluster: [], server: 'server-b', worker: [] }, []],
+        [{ cluster: [], server: [], worker: [1] }, []]
+    ]) {
+        const { send, sent, environment } = fixture(
+            { clientId: 'unused', serverId: 'unused', workerId: 0 },
+            { workerId: 1, workerIds: [1, 2] }
+        );
+        environment.db.execute = async () => ({ object: [] });
+        await send({ organizationId: 'org', ...selectors });
+        assert.deepEqual(sent.map(([, payload]) => payload.worker), expected);
+    }
+});
+
+test('zero-fork runtime membership does not introduce a local self delivery', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 0, workerIds: [0] }
+    );
+    environment.db.execute = async () => ({ object: [] });
+    await send({ organizationId: 'org', cluster: [], server: [], worker: [] });
+    assert.equal(sent.length, 0);
+});
+
+test('grouped cluster discovery preserves remote representatives with runtime local membership', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1, workerIds: [1, 2] }
+    );
+    environment.db.execute = async request => {
+        assert.deepEqual(request.filter.group, { key: 'clusterId', limit: 1 });
+        return { object: [
+            { clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1] },
+            { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [3] }
+        ] };
+    };
+    await send({ organizationId: 'org', cluster: [] });
+    assert.ok(sent.some(([, payload]) => payload.cluster === 'cluster-b'));
+    assert.equal(sent.filter(([, payload]) => payload.cluster === 'cluster-b').length, 1);
+});
+
+test('nonempty Awareness never expands to runtime local membership', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1, workerIds: [1, 2] }
+    );
+    environment.db.execute = async () => ({ object: [] });
+    await send({ organizationId: 'org', cluster: [], server: [], worker: [], awareness: ['unheld'] });
+    assert.equal(sent.length, 0);
+});
