@@ -123,6 +123,13 @@ export function createSend(environment) {
         };
     }
 
+    function resolvedDestination(payload, client, workerId = client.workerId) {
+        const resolved = { ...payload, server: client.serverId, worker: workerId ?? 0 };
+        if (client.clusterId == null) delete resolved.cluster;
+        else resolved.cluster = client.clusterId;
+        return resolved;
+    }
+
     async function sendToClient(client, payload) {
         payload = transportPayload(payload);
         if (client.serverId === environment.id &&
@@ -186,7 +193,7 @@ export function createSend(environment) {
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
             Number(payload.worker) === Number(localWorker);
-        if (hierarchical && receivedFromPeer && resolvedWorker) return;
+        if (receivedFromPeer && resolvedWorker && payload.request !== true) return;
 
         payload = {
             ...payload,
@@ -232,7 +239,7 @@ export function createSend(environment) {
         const servers = new Set();
         for (const client of clients) {
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
-                const delivery = sendToClient(client, { ...payload, worker: client.workerId });
+                const delivery = sendToClient(client, resolvedDestination(payload, client));
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
                 continue;
@@ -262,16 +269,14 @@ export function createSend(environment) {
                 if (remoteCluster) clusters.add(client.clusterId);
                 if (remoteServer) servers.add(client.serverId);
                 const terminal = !remoteCluster && !remoteServer;
-                const deliveryPayload = {
-                    ...outgoing,
-                    ...(Array.isArray(outgoing.cluster) && { cluster: [...outgoing.cluster] }),
-                    ...(Array.isArray(outgoing.server) && { server: [...outgoing.server] }),
-                    ...(Array.isArray(outgoing.worker) && { worker: [...outgoing.worker] }),
-                    ...(terminal && {
-                        worker: workerId
-                    }),
-                    ...(terminal && hierarchical && { cluster: client.clusterId, server: client.serverId })
-                };
+                const deliveryPayload = terminal
+                    ? resolvedDestination(outgoing, client, workerId)
+                    : {
+                        ...outgoing,
+                        ...(Array.isArray(outgoing.cluster) && { cluster: [...outgoing.cluster] }),
+                        ...(Array.isArray(outgoing.server) && { server: [...outgoing.server] }),
+                        ...(Array.isArray(outgoing.worker) && { worker: [...outgoing.worker] })
+                    };
                 const delivery = sendToClient({ ...client, workerId }, deliveryPayload);
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);

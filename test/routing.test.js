@@ -250,6 +250,44 @@ test('a resolved peer worker delivery terminates without sending again', async (
     assert.equal(sent.length, 0);
 });
 
+test('resolved destinations are terminal across servers with overlapping worker IDs and worker zero', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1 }
+    );
+    environment.db.execute = async request => request.array === 'objects'
+        ? { object: [
+            { resourceId: 'shared-resource', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+            { resourceId: 'shared-resource', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+            { resourceId: 'shared-resource', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2 },
+            { resourceId: 'shared-resource', serverId: 'server-c', clusterId: 'cluster-c', workerId: 2 }
+        ] }
+        : { object: [] };
+
+    await send({ organizationId: 'org', awareness: ['shared-resource'],
+        cluster: [], server: [], worker: [], execute: 'db.object.update' });
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.cluster, payload.server, payload.worker]), [
+        ['localhost:8002', 'cluster-a', 'server-a', 2],
+        ['localhost:8000', 'cluster-a', 'server-a', 0],
+        ['server-b.cocreatejs.com:8002', 'cluster-b', 'server-b', 2],
+        ['server-c.cocreatejs.com:8002', 'cluster-c', 'server-c', 2]
+    ]);
+
+    for (const [, payload] of sent) {
+        const destination = fixture({ clientId: payload.server, serverId: payload.server, workerId: payload.worker }, {
+            workerId: payload.worker
+        });
+        destination.environment.id = payload.server;
+        destination.environment.clusterId = payload.cluster;
+        let lookups = 0;
+        destination.environment.db.execute = async () => { lookups++; return { object: [] }; };
+        await destination.send(payload);
+        assert.equal(lookups, 0);
+        assert.equal(destination.sent.length, 0);
+    }
+});
+
 test('a fully resolved request response remains on the direct request path', async () => {
     const { send, sent, environment } = fixture({
         clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1]
@@ -305,7 +343,7 @@ test('Awareness recipients are delivered directly without worker expansion', asy
     assert.equal(discovery.array, 'objects');
     assert.deepEqual(discovery.filter.query, { resourceId: { $in: ['sprout-a'] } });
     assert.equal(logicalDiscovery.array, 'clients');
-    assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['sprout-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, worker: 1 }]);
+    assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['sprout-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, cluster: 'cluster-a', server: 'server-a', worker: 1 }]);
 });
 
 test('nonempty Awareness is exclusive and empty holder results do not add membership destinations', async () => {
