@@ -45,9 +45,9 @@ export function createSend(environment) {
                 organizationId,
                 storage: 'system',
                 database: 'awareness',
-                array: 'leaf',
+                array: 'objects',
                 filter: {
-                    query: { resourceId: { $in: awareness }, kind: 'leaf' },
+                    query: { resourceId: { $in: awareness } },
                     limit: 0
                 }
             }, { send: false });

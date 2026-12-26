@@ -277,14 +277,19 @@ test('Awareness recipients are delivered directly without worker expansion', asy
         clientId: 'browser-b', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1, workers: [1]
     });
     let discovery;
+    let logicalDiscovery;
     const socket = { id: 'socket-b' };
     environment.socket.organizations.set('tenant-a', { clients: new Map([
         ['browser-b', new Map([['socket-b', socket]])]
     ]) });
     environment.db.execute = async request => {
-        if (request.array === 'leaf') return { object: [] };
-        if (request.filter.query.resourceId) {
+        if (request.array === 'objects') {
             discovery = request;
+            return { object: [{ resourceId: 'sprout-a', kind: 'sprout',
+                serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }] };
+        }
+        if (request.filter.query.resourceId) {
+            logicalDiscovery = request;
             return { object: [{
                 clientId: 'browser-b', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1
             }] };
@@ -292,14 +297,15 @@ test('Awareness recipients are delivered directly without worker expansion', asy
         return { object: [] };
     };
 
-    await send({ organizationId: 'tenant-a', awareness: ['leaf-a'], execute: 'db.object.update' });
+    await send({ organizationId: 'tenant-a', awareness: ['sprout-a'], execute: 'db.object.update' });
 
     assert.equal(discovery.organizationId, 'tenant-a');
+    assert.equal(discovery.storage, 'system');
     assert.equal(discovery.database, 'awareness');
-    assert.deepEqual(discovery.filter.query, {
-        resourceId: { $in: ['leaf-a'] }, serverId: 'server-a', workerId: 1
-    });
-    assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['leaf-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, worker: 1 }]);
+    assert.equal(discovery.array, 'objects');
+    assert.deepEqual(discovery.filter.query, { resourceId: { $in: ['sprout-a'] } });
+    assert.equal(logicalDiscovery.array, 'clients');
+    assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['sprout-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, worker: 1 }]);
 });
 
 test('nonempty Awareness is exclusive and empty holder results do not add membership destinations', async () => {
@@ -314,7 +320,7 @@ test('nonempty Awareness is exclusive and empty holder results do not add member
 
     assert.equal(queries.length, 2);
     assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
-    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'leaf']));
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'objects']));
     assert.equal(sent.length, 0);
 });
 
@@ -368,18 +374,18 @@ test('Awareness discovery groups repeated native registrations without querying 
     const queries = [];
     environment.db.execute = async request => {
         queries.push(request);
-        if (request.array === 'leaf') return { object: [
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+        if (request.array === 'objects') return { object: [
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 }
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 }
         ] };
         return { object: [] };
     };
 
-    await send({ organizationId: 'org', awareness: ['leaf-a', 'leaf-b'], execute: 'db.object.update' });
+    await send({ organizationId: 'org', awareness: ['sprout-a', 'leaf-b'], execute: 'db.object.update' });
 
     assert.equal(queries.length, 2);
-    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'leaf']));
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'objects']));
     assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8002', 2],
@@ -399,7 +405,7 @@ test('multiple logical clients stay individually notified and native holders rou
         ['browser-two', new Map([['socket-two', { id: 'socket-two' }]])]
     ]) });
     environment.db.execute = async request => {
-        if (request.array === 'leaf') return { object: [
+        if (request.array === 'objects') return { object: [
             { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
         ] };
         if (request.filter.query.resourceId) return { object: [
@@ -426,7 +432,7 @@ test('originating client acknowledgement remains a narrow exception to Awareness
     const queries = [];
     environment.db.execute = async request => {
         queries.push(request);
-        if (request.array === 'leaf') return { object: [] };
+        if (request.array === 'objects') return { object: [] };
         if (request.storage === 'system') return { object: [
             { clientId: 'other-client', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
         ] };
@@ -449,7 +455,7 @@ test('native resource holders route workers without logical clients', async () =
         { workerId: 1 }
     );
     environment.db.execute = async request => {
-        if (request.array === 'leaf') return { object: [
+        if (request.array === 'objects') return { object: [
             { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 2 },
             { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 }
         ] };
@@ -469,16 +475,16 @@ test('native Awareness holders use compound destination grouping without local m
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1 }
     );
-    const awareness = ['leaf-a', 'leaf-b'];
+    const awareness = ['sprout-a', 'leaf-b'];
     const queries = [];
     environment.db.execute = async request => {
         queries.push(request);
-        if (request.array === 'leaf') return { object: [
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+        if (request.array === 'objects') return { object: [
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
-            { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+            { resourceId: 'sprout-a', kind: 'sprout', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
             { resourceId: 'leaf-b', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 4 }
         ] };
@@ -488,8 +494,8 @@ test('native Awareness holders use compound destination grouping without local m
     await send({ organizationId: 'org', awareness, execute: 'db.object.update' });
 
     assert.equal(queries.length, 2);
-    const leafQuery = queries.find(request => request.array === 'leaf');
-    assert.deepEqual(leafQuery.filter.query, { resourceId: { $in: awareness }, kind: 'leaf' });
+    const holderQuery = queries.find(request => request.array === 'objects');
+    assert.deepEqual(holderQuery.filter.query, { resourceId: { $in: awareness } });
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8002', 2],
         ['localhost:8000', 0],
@@ -505,7 +511,7 @@ test('Awareness holders exclude source and receiver but allow stale local worker
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 2 }
     );
-    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+    environment.db.execute = async request => request.array === 'objects' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
@@ -524,7 +530,7 @@ test('native Awareness holders respect explicit cluster, server, and worker sele
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1 }
     );
-    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+    environment.db.execute = async request => request.array === 'objects' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-c', clusterId: 'cluster-c', workerId: 4 }
     ] } : { object: [] };
@@ -544,7 +550,7 @@ test('native Awareness transport keeps document fields and strips enumerable Lea
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
         { workerId: 1 }
     );
-    environment.db.execute = async request => request.array === 'leaf' ? { object: [
+    environment.db.execute = async request => request.array === 'objects' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
     ] } : { object: [] };
     const internal = Symbol('leaf-internal');
