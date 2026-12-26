@@ -354,7 +354,7 @@ test('ordinary membership fanout uses queried workers and omits the source worke
         }] };
     };
 
-    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [], request: true, execute: 'db.object.read' });
+    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [], execute: 'db.object.read' });
 
     assert.equal(discovery.filter.query.type, 'server');
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [2, 3]);

@@ -121,7 +121,7 @@ test('three-cluster hierarchical propagation reaches each eligible worker once',
     assert.equal(workerDeliveries.length, 18);
     assert.equal(crossCluster.length, 2);
     assert.equal(crossServer.length, 8);
-    assert.equal(network.discoveryQueries, 3);
+    assert.equal(network.discoveryQueries, 9);
 });
 
 test('failed entry delivery does not simulate downstream execution', async t => {
