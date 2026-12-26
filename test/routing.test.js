@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSend } from '../src/core.js';
 
-function fixture(destination, { workerId = 1, managerHost = 'cocreatejs.com', workerIds } = {}) {
+function fixture(destination, { workerId = 1, managerHost = 'cocreatejs.com' } = {}) {
     destination.workers ||= [destination.workerId ?? 0];
     const sent = [];
     const environment = {
         id: 'server-a', workerId, clusterId: 'cluster-a', host: 'dev.cocreatejs.com',
-        config: { get: key => key === 'workerIds' ? workerIds : key === 'manager.host' ? managerHost : key === 'ports.workerBase' ? 8000 : undefined },
+        config: { get: key => key === 'manager.host' ? managerHost : key === 'ports.workerBase' ? 8000 : undefined },
         db: { execute: async () => ({ object: [destination] }) },
         socket: {
             organizations: new Map(),
@@ -16,7 +16,7 @@ function fixture(destination, { workerId = 1, managerHost = 'cocreatejs.com', wo
             client: { send: async payload => { sent.push(['client', payload]); return payload; } }
         }
     };
-    return { send: createSend(environment), sent, environment, setWorkerIds: value => { workerIds = value; } };
+    return { send: createSend(environment), sent, environment };
 }
 
 test('same-worker target reuses the local socket', async () => {
@@ -35,65 +35,52 @@ test('same-server worker routing uses localhost and the destination listener por
     assert.equal(sent[0][1].host, 'localhost:8002');
 });
 
-test('local worker fan-out reads noncontiguous IDs from Config without DB discovery', async () => {
-    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 }, { workerIds: [1, 3] });
+test('queried local membership fans out across noncontiguous worker IDs', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     environment.clusterId = 'cluster-a';
     environment.workerId = 2;
     let lookups = 0;
-    environment.db.execute = async () => { lookups++; return { object: [] }; };
+    environment.db.execute = async () => {
+        lookups++;
+        return { object: [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 3] }] };
+    };
 
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
 
-    assert.equal(lookups, 0);
+    assert.equal(lookups, 1);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [1, 3]);
     assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8001', 'localhost:8003']);
 });
 
-test('local populated and scalar worker selectors route directly without discovery', async () => {
+test('populated and scalar worker selectors constrain queried membership', async () => {
     const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     environment.clusterId = 'cluster-a';
     environment.workerId = 1;
     let lookups = 0;
-    environment.db.execute = async () => { lookups++; return { object: [] }; };
+    environment.db.execute = async () => {
+        lookups++;
+        return { object: [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 3] }] };
+    };
 
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [1, 3] });
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: 3 });
 
-    assert.equal(lookups, 0);
+    assert.equal(lookups, 2);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [3, 3]);
-    assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8003', 'localhost:8003']);
 });
 
-test('undefined local selector uses current Config membership and zero-fork self stays local', async () => {
-    const { send, sent, environment, setWorkerIds } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 }, { workerIds: [3, 1] });
-    environment.clusterId = 'cluster-a';
-    environment.workerId = 2;
-    let lookups = 0;
-    environment.db.execute = async () => { lookups++; return { object: [] }; };
-
-    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a' });
-    setWorkerIds([0]);
-    environment.workerId = 0;
-    await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
-
-    assert.equal(lookups, 0);
-    assert.deepEqual(sent.map(([, payload]) => payload.worker), [3]);
-});
-
-test('single-worker Config membership avoids discovery and prevents self-delivery', async () => {
-    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 }, { workerIds: [1] });
+test('an absent queried membership record produces no synthesized local recipients', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     environment.clusterId = 'cluster-a';
     environment.workerId = 1;
-    let lookups = 0;
-    environment.db.execute = async () => { lookups++; return { object: [] }; };
+    environment.db.execute = async () => ({ object: [] });
 
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
 
-    assert.equal(lookups, 0);
     assert.equal(sent.length, 0);
 });
 
-test('unavailable Config membership falls back to discovery', async () => {
+test('queried membership is the sole source of local worker IDs', async () => {
     const { send, sent, environment } = fixture({ clientId: 'server-a', serverId: 'server-a', workerId: 3 });
     environment.clusterId = 'cluster-a';
     environment.workerId = 3;
@@ -109,22 +96,22 @@ test('unavailable Config membership falls back to discovery', async () => {
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [1]);
 });
 
-test('local worker IDs are retrieved on demand for each distribution', async () => {
-    const { send, sent, environment, setWorkerIds } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 }, { workerIds: [2] });
+test('each distribution uses its current organization-scoped membership query', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     environment.clusterId = 'cluster-a';
     environment.workerId = 1;
-    let configReads = 0;
-    const get = environment.config.get;
-    environment.config.get = key => {
-        if (key === 'workerIds') configReads++;
-        return get(key);
+    let queryCount = 0;
+    environment.db.execute = async request => {
+        assert.equal(request.organizationId, 'org');
+        queryCount++;
+        const workers = queryCount === 1 ? [2] : [4];
+        return { object: [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers }] };
     };
 
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
-    setWorkerIds([4]);
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [] });
 
-    assert.equal(configReads, 2);
+    assert.equal(queryCount, 2);
     assert.deepEqual(sent.map(([, payload]) => payload.worker), [2, 4]);
     assert.deepEqual(sent.map(([, payload]) => payload.host), ['localhost:8002', 'localhost:8004']);
 });
@@ -354,9 +341,9 @@ test('empty, null, and undefined Awareness use ordinary selector discovery', asy
     }
 });
 
-test('ordinary membership fanout filters local workers through current Config membership', async () => {
+test('ordinary membership fanout uses queried workers and omits the source worker', async () => {
     const { send, sent, environment } = fixture({ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 2, 3] }, {
-        workerId: 1, workerIds: [1, 2]
+        workerId: 1
     });
     let discovery;
     environment.db.execute = async request => {
@@ -370,13 +357,13 @@ test('ordinary membership fanout filters local workers through current Config me
     await send({ organizationId: 'org', cluster: 'cluster-a', server: 'server-a', worker: [], request: true, execute: 'db.object.read' });
 
     assert.equal(discovery.filter.query.type, 'server');
-    assert.deepEqual(sent.map(([, payload]) => payload.worker), [1, 2]);
+    assert.deepEqual(sent.map(([, payload]) => payload.worker), [2, 3]);
 });
 
 test('Awareness discovery groups repeated native registrations without querying membership', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     const queries = [];
     environment.db.execute = async request => {
@@ -403,7 +390,7 @@ test('Awareness discovery groups repeated native registrations without querying 
 test('multiple logical clients stay individually notified and native holders route other workers', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     const notifications = [];
     environment.socket.send = async (sockets, payload) => notifications.push({ sockets, payload });
@@ -459,7 +446,7 @@ test('originating client acknowledgement remains a narrow exception to Awareness
 test('native resource holders route workers without logical clients', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     environment.db.execute = async request => {
         if (request.array === 'leaf') return { object: [
@@ -480,7 +467,7 @@ test('native resource holders route workers without logical clients', async () =
 test('native Awareness holders use compound destination grouping without local membership filtering', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     const awareness = ['leaf-a', 'leaf-b'];
     const queries = [];
@@ -516,7 +503,7 @@ test('native Awareness holders use compound destination grouping without local m
 test('Awareness holders exclude source and receiver but allow stale local worker identities to reach transport', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 2, workerIds: [1, 2] }
+        { workerId: 2 }
     );
     environment.db.execute = async request => request.array === 'leaf' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
@@ -535,7 +522,7 @@ test('Awareness holders exclude source and receiver but allow stale local worker
 test('native Awareness holders respect explicit cluster, server, and worker selectors', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     environment.db.execute = async request => request.array === 'leaf' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-b', clusterId: 'cluster-b', workerId: 3 },
@@ -555,7 +542,7 @@ test('native Awareness holders respect explicit cluster, server, and worker sele
 test('native Awareness transport keeps document fields and strips enumerable Leaf symbols', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     environment.db.execute = async request => request.array === 'leaf' ? { object: [
         { resourceId: 'leaf-a', kind: 'leaf', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
@@ -653,19 +640,20 @@ test('explicit client targeting and broadcast false remain scoped', async () => 
     assert.equal(sent.length, 2);
 });
 
-test('ordinary organization fanout uses runtime local membership independently of presence', async () => {
+test('ordinary organization fanout uses only queried membership records', async () => {
     for (const workers of [undefined, [1], [1, 2, 9]]) {
         const { send, sent, environment } = fixture(
             { clientId: 'unused', serverId: 'unused', workerId: 0 },
-            { workerId: 1, workerIds: [1, 2] }
+            { workerId: 1 }
         );
         environment.db.execute = async () => ({ object: [
             ...(workers ? [{ clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers }] : []),
             { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [3] }
         ] });
         await send({ organizationId: 'org', cluster: [], server: [], worker: [] });
+        const local = workers?.filter(workerId => workerId !== 1).map(workerId => [`localhost:${8000 + workerId}`, workerId]) || [];
         assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
-            ['localhost:8002', 2],
+            ...local,
             ['server-b.cocreatejs.com:8003', []]
         ]);
     }
@@ -681,28 +669,39 @@ test('runtime membership respects ordinary destination constraints', async () =>
     ]) {
         const { send, sent, environment } = fixture(
             { clientId: 'unused', serverId: 'unused', workerId: 0 },
-            { workerId: 1, workerIds: [1, 2] }
+            { workerId: 1 }
         );
-        environment.db.execute = async () => ({ object: [] });
+        environment.db.execute = async request => {
+            const query = request.filter.query;
+            const selected = query.workers?.$in || [];
+            const matches = (query.clusterId === undefined || query.clusterId === 'cluster-a') &&
+                (query.serverId === undefined || query.serverId === 'server-a') &&
+                (!selected.length || selected.some(workerId => [1, 2].includes(workerId)));
+            return { object: matches ? [{
+                clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [1, 2]
+            }] : [] };
+        };
         await send({ organizationId: 'org', ...selectors });
         assert.deepEqual(sent.map(([, payload]) => payload.worker), expected);
     }
 });
 
-test('zero-fork runtime membership does not introduce a local self delivery', async () => {
+test('queried zero-fork membership does not introduce a local self delivery', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 0, workerIds: [0] }
+        { workerId: 0 }
     );
-    environment.db.execute = async () => ({ object: [] });
+    environment.db.execute = async () => ({ object: [{
+        clientId: 'server-a', serverId: 'server-a', clusterId: 'cluster-a', workers: [0]
+    }] });
     await send({ organizationId: 'org', cluster: [], server: [], worker: [] });
     assert.equal(sent.length, 0);
 });
 
-test('grouped cluster discovery preserves remote representatives with runtime local membership', async () => {
+test('grouped cluster discovery preserves queried remote representatives', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     environment.db.execute = async request => {
         assert.deepEqual(request.filter.group, { key: 'clusterId', limit: 1 });
@@ -719,7 +718,7 @@ test('grouped cluster discovery preserves remote representatives with runtime lo
 test('nonempty Awareness never expands to runtime local membership', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
-        { workerId: 1, workerIds: [1, 2] }
+        { workerId: 1 }
     );
     environment.db.execute = async () => ({ object: [] });
     await send({ organizationId: 'org', cluster: [], server: [], worker: [], awareness: ['unheld'] });

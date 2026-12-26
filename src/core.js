@@ -15,12 +15,6 @@ export function createSend(environment) {
             : String(candidate) === String(value);
         return Array.isArray(target) ? target.length === 0 || target.some(matches) : matches(target);
     }
-    function localWorkerIds(target) {
-        if (target !== undefined && !Array.isArray(target)) return [target];
-        if (Array.isArray(target) && target.length) return target;
-        const workerIds = environment.config?.get?.('workerIds');
-        return Array.isArray(workerIds) ? [...workerIds] : undefined;
-    }
     async function getClients(payload) {
         const {
             organizationId,
@@ -99,25 +93,7 @@ export function createSend(environment) {
             }
         }, { send: false });
 
-        let clients = result.object || [];
-        const membership = broadcast !== false && !awareness?.length &&
-            [clusterTarget, serverTarget, workerTarget].some(specified) && !specified(clientTarget);
-        if (membership) {
-            const workerIds = localWorkerIds();
-            if (Array.isArray(workerIds)) {
-                clients = clients.filter(client => client.serverId !== environment.id);
-                if (matchesTarget(query.clusterId === undefined ? undefined : clusterTarget ?? environment.clusterId, environment.clusterId) &&
-                    matchesTarget(query.serverId === undefined ? undefined : serverTarget ?? environment.id, environment.id)) {
-                    clients.unshift({
-                        clientId: environment.id,
-                        serverId: environment.id,
-                        clusterId: environment.clusterId,
-                        type: 'server',
-                        workers: workerIds
-                    });
-                }
-            }
-        }
+        const clients = result.object || [];
         if (!clientId) return { clients, nativeHolders };
 
         // The originating logical client receives one acknowledgement regardless of fan-out.
@@ -219,17 +195,7 @@ export function createSend(environment) {
             workerId: environment.workerId
         };
 
-        const localServer = payload.cluster === environment.clusterId && payload.server === environment.id;
-        const localWorkers = hierarchical && localServer ? localWorkerIds(payload.worker) : undefined;
-        const discovered = localWorkers === undefined
-            ? await getClients(payload)
-            : { clients: localWorkers.length ? [{
-                clientId: environment.id,
-                serverId: environment.id,
-                clusterId: environment.clusterId,
-                type: 'server',
-                workers: localWorkers
-            }] : [], nativeHolders: [] };
+        const discovered = await getClients(payload);
         const logicalClients = discovered.clients;
         const nativeHolders = discovered.nativeHolders;
         const serverDestinations = new Map();

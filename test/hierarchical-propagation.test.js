@@ -39,8 +39,7 @@ function createNetwork(records) {
                 workerId,
                 clusterId: server.clusterId,
                 config: {
-                    get: key => key === 'workerIds' ? server.workers
-                        : key === 'manager.host' ? 'cocreatejs.com'
+                    get: key => key === 'manager.host' ? 'cocreatejs.com'
                             : key === 'ports.workerBase' ? 8000 : undefined
                 },
                 db: {
