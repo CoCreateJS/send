@@ -405,6 +405,143 @@ test('caller collection metadata cannot redirect native discovery and worker zer
     assert.deepEqual(sent.map(([, payload]) => [payload.server, payload.worker]), [['server-b', 2]]);
 });
 
+test('public Awareness discovery uses exact canonical addresses at every supported depth', async () => {
+    const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const addresses = [
+        {},
+        { storage: 'dev' },
+        { storage: 'dev', database: 'app' },
+        { storage: 'dev', database: 'app', array: 'contacts' },
+        { object: 'root-leaf' },
+        { storage: 'dev', object: 'storage-leaf' },
+        { storage: 'dev', database: 'app', object: 'database-leaf' },
+        { storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1' }
+    ];
+    const queries = [];
+    environment.db.execute = async (request, options) => {
+        queries.push({ request, options });
+        return { success: true, object: [request.filter.query] };
+    };
+
+    for (const address of addresses) {
+        const result = await send.getAwareness({ organizationId: 'tenant-a', host: 'org.example', ...address });
+        const query = Object.fromEntries(['storage', 'database', 'array', 'object'].map(key => [
+            key, Object.hasOwn(address, key) ? address[key] : { $exists: false }
+        ]));
+        assert.deepEqual(result, [query]);
+    }
+
+    assert.equal(queries.length, addresses.length);
+    for (const { request, options } of queries) {
+        assert.equal(request.execute, 'db.object.read');
+        assert.equal(request.organizationId, 'tenant-a');
+        assert.equal(request.host, 'org.example');
+        assert.equal(request.storage, 'system');
+        assert.equal(request.database, 'awareness');
+        assert.equal(request.array, 'objects');
+        assert.equal(request.filter.limit, 0);
+        assert.deepEqual(options, { send: false });
+        assert.equal(Object.hasOwn(request.filter.query, 'serverId'), false);
+        assert.equal(Object.hasOwn(request.filter.query, 'clusterId'), false);
+        assert.equal(Object.hasOwn(request.filter.query, 'workerId'), false);
+    }
+});
+
+test('public Awareness discovery applies explicit holder filters without broadening omitted filters', async () => {
+    const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        return { success: true, object: [] };
+    };
+
+    await send.getAwareness({ organizationId: 'org', storage: 'dev', database: 'app', array: 'contacts' });
+    await send.getAwareness({ organizationId: 'org', storage: 'dev', database: 'app', array: 'contacts',
+        serverId: 'server-b', clusterId: 'cluster-b', workerId: 0 });
+    await send.getAwareness({ organizationId: 'org', storage: 'dev', database: 'app', array: 'contacts',
+        workerId: { $exists: false } });
+
+    assert.equal(Object.hasOwn(queries[0].filter.query, 'serverId'), false);
+    assert.equal(Object.hasOwn(queries[0].filter.query, 'clusterId'), false);
+    assert.equal(Object.hasOwn(queries[0].filter.query, 'workerId'), false);
+    assert.deepEqual(queries[1].filter.query, {
+        storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false },
+        clusterId: 'cluster-b', serverId: 'server-b', workerId: 0
+    });
+    assert.deepEqual(queries[2].filter.query, {
+        storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false },
+        workerId: { $exists: false }
+    });
+});
+
+test('Awareness discovery interprets resolved CRUD outcomes and Awareness objects scope', async () => {
+    const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        return { success: true, object: [] };
+    };
+    const discover = async payload => {
+        const before = queries.length;
+        await send.getAwareness({ organizationId: 'org', ...payload });
+        return queries.slice(before).map(({ filter }) => filter.query);
+    };
+
+    assert.deepEqual(await discover({ execute: 'db.storage.create' }), [{
+        storage: { $exists: false }, database: { $exists: false }, array: { $exists: false }, object: { $exists: false }
+    }]);
+    assert.deepEqual(await discover({ execute: 'db.database.create', storage: 'dev' }), [{
+        storage: 'dev', database: { $exists: false }, array: { $exists: false }, object: { $exists: false }
+    }]);
+    assert.deepEqual(await discover({ execute: 'db.array.create', storage: 'dev', database: 'app' }), [{
+        storage: 'dev', database: 'app', array: { $exists: false }, object: { $exists: false }
+    }]);
+    assert.deepEqual(await discover({ execute: 'db.object.create', storage: 'dev', database: 'app', array: 'contacts',
+        object: [{ uuid: 'create-a' }, { uuid: 'create-b' }] }), [{
+        storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false }
+    }]);
+
+    assert.deepEqual(await discover({ execute: 'db.object.update', storage: 'dev', database: 'app', array: 'contacts',
+        object: [{ uuid: 'accepted-a' }, { uuid: 'accepted-b' }, { uuid: 'rejected-c' }],
+        $update: [{ uuid: 'accepted-a' }, { uuid: 'accepted-b' }] }), [{
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['accepted-a', 'accepted-b'] }
+    }]);
+    assert.deepEqual(await discover({ execute: 'db.object.delete', storage: 'dev', database: 'app', array: 'contacts',
+        object: [{ uuid: 'delete-a' }, { uuid: 'delete-b' }] }), [{
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['delete-a', 'delete-b'] }
+    }]);
+
+    for (const execute of ['db.object.create', 'db.object.update', 'db.object.delete']) {
+        const query = (await discover({ execute, storage: 'system', database: 'awareness', array: 'objects',
+            object: { uuid: 'registration-leaf' } }))[0];
+        assert.deepEqual(query, {
+            storage: 'system', database: 'awareness', array: 'objects', object: { $exists: false }
+        });
+    }
+
+    const beforeEmpty = queries.length;
+    assert.deepEqual(await send.getAwareness({ organizationId: 'org', execute: 'db.object.update',
+        storage: 'dev', database: 'app', array: 'contacts', $update: [] }), []);
+    assert.equal(queries.length, beforeEmpty);
+    await assert.rejects(send.getAwareness({ organizationId: 'org', execute: 'db.object.update', upsert: true,
+        storage: 'dev', database: 'app', array: 'contacts', object: { uuid: 'unresolved-upsert' } }),
+    /resolved upsert outcome/);
+    assert.deepEqual(await send.getAwareness({ organizationId: 'org', execute: 'db.object.aggregate' }), []);
+    assert.equal(queries.length, beforeEmpty);
+});
+
+test('Awareness discovery preserves DB query failures', async () => {
+    const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    const failure = { success: false, error: ['test discovery failure'] };
+    environment.db.execute = async () => failure;
+
+    await assert.rejects(send.getAwareness({ organizationId: 'org', storage: 'dev' }), error => {
+        assert.equal(error.message, 'test discovery failure');
+        assert.equal(error.result, failure);
+        return true;
+    });
+});
+
 test('missing process worker identity does not discover worker-zero subscriptions', async () => {
     const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     environment.workerId = undefined;
@@ -503,6 +640,33 @@ test('Awareness discovery groups repeated native registrations without querying 
     ]);
 });
 
+test('duplicate server-level and worker holders produce one delivery per resolved process', async () => {
+    const { send, sent, environment } = fixture(
+        { clientId: 'unused', serverId: 'unused', workerId: 0 },
+        { workerId: 1 }
+    );
+    environment.db.execute = async request => request.array === 'objects' ? { success: true, object: [
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a' },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a' },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a', workerId: 0 },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-b', clusterId: 'cluster-b' },
+        { storage: 'dev', database: 'app', array: 'contacts', serverId: 'server-b', clusterId: 'cluster-b' }
+    ] } : { success: true, object: [] };
+
+    await send({ organizationId: 'org', ...updateObjects('leaf-a') });
+
+    assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
+        ['localhost:8000', undefined],
+        ['localhost:8002', 2],
+        ['server-b.cocreatejs.com:8000', undefined]
+    ]);
+    assert.equal(Object.hasOwn(sent[0][1], 'worker'), false);
+    assert.equal(Object.hasOwn(sent[2][1], 'worker'), false);
+});
+
 test('multiple logical clients stay individually notified and native holders route other workers', async () => {
     const { send, sent, environment } = fixture(
         { clientId: 'unused', serverId: 'unused', workerId: 0 },
@@ -520,6 +684,7 @@ test('multiple logical clients stay individually notified and native holders rou
         ] };
         if (request.array === 'clients') return { success: true, object: [
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'browser-one', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
+            { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-b', clientId: 'browser-one', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'browser-two', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
         ] };
         return { success: true, object: [] };

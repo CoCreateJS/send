@@ -46,6 +46,7 @@ function createNetwork(records) {
                     execute: async request => {
                         discoveryQueries++;
                         return {
+                            success: true,
                             object: records.filter(record => Object.entries(request.filter.query)
                                 .every(([field, value]) => matches(record[field], value)))
                         };
@@ -102,7 +103,7 @@ test('three-cluster hierarchical propagation reaches each eligible worker once',
     const expected = new Set(records.flatMap(record => record.workers.map(worker => `${record.serverId}:${worker}`)));
 
     await network.settle(source, {
-        organizationId: 'tenant-a', cluster: [], server: [], worker: [], execute: 'db.object.update'
+        organizationId: 'tenant-a', cluster: [], server: [], worker: []
     });
 
     assert.deepEqual(new Set(network.executions.keys()), expected);
@@ -131,7 +132,7 @@ test('failed entry delivery does not simulate downstream execution', async t => 
     const environment = {
         id: 'server-a', workerId: 1, clusterId: 'cluster-a',
         config: { get: key => key === 'manager.host' ? 'cocreatejs.com' : undefined },
-        db: { execute: async () => ({ object: [
+        db: { execute: async () => ({ success: true, object: [
             { clientId: 'server-b', serverId: 'server-b', clusterId: 'cluster-b', workers: [1, 2] },
             { clientId: 'server-c', serverId: 'server-c', clusterId: 'cluster-b', workers: [1, 2] }
         ] }) },
@@ -141,7 +142,7 @@ test('failed entry delivery does not simulate downstream execution', async t => 
         } } }
     };
     const send = createSend(environment);
-    await send({ organizationId: 'tenant-a', cluster: [], server: [], worker: [], execute: 'db.object.update' });
+    await send({ organizationId: 'tenant-a', cluster: [], server: [], worker: [] });
     await new Promise(resolve => setImmediate(resolve));
 
     assert.equal(calls.length, 1);

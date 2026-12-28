@@ -31,7 +31,9 @@ function createRuntime({ destination, socketSend, fetch, configGet } = {}) {
         db: {
             async execute(request) {
                 queries.push(request);
-                return { object: [destination || {
+                if (request.storage === 'system' && request.database === 'awareness')
+                    return { success: true, object: [] };
+                return { success: true, object: [destination || {
                     clientId: 'server-b',
                     serverId: 'server-b',
                     clusterId: 'cluster-b',
@@ -79,8 +81,10 @@ for (const [environment, Send, namedInit] of implementations) {
         assert.equal(typeof send, 'function');
         assert.equal((await send(payload)).response, true);
         assert.equal(received.execute, payload.execute);
-        assert.equal(queries.length, 1);
-        assert.equal(queries[0].organizationId, 'tenant-a');
+        assert.equal(queries.length, 2);
+        assert.equal(queries[0].array, 'objects');
+        assert.equal(queries[1].array, 'clients');
+        assert.ok(queries.every(query => query.organizationId === 'tenant-a'));
         assert.equal(Object.hasOwn(received, Symbol.for('@cocreate/send.socketDispatch')), false);
     });
 
@@ -197,9 +201,9 @@ for (const [environment, Send, namedInit] of implementations) {
 
         await send(requestPayload({ client: 'client-1' }));
 
-        assert.equal(queries[0].organizationId, 'tenant-a');
-        assert.equal(queries[0].array, 'clients');
-        assert.deepEqual(queries[0].filter.query.clientId, 'client-1');
+        const clientQuery = queries.find(query => query.array === 'clients');
+        assert.equal(clientQuery.organizationId, 'tenant-a');
+        assert.deepEqual(clientQuery.filter.query.clientId, 'client-1');
         assert.equal(received.client, 'client-1');
         assert.equal(received.server, 'server-b');
         assert.equal(received.cluster, 'cluster-b');
@@ -245,7 +249,7 @@ test('server: Config provides the peer hostname and Fetch response data passes t
     const send = await ServerSend.init(runtime);
 
     const response = await send(requestPayload({ transport: 'http' }));
-    assert.equal(queries[0].organizationId, 'tenant-a');
+    assert.ok(queries.every(query => query.organizationId === 'tenant-a'));
     assert.equal(request.url, 'https://server-b.cocreatejs.com:8002/');
     assert.equal(response.status, 403);
     assert.deepEqual(await response.json(), { error: 'Operation is not authorized.' });
