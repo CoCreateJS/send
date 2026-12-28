@@ -55,6 +55,10 @@ export function createSend(environment) {
             const [, resource, operation] = match;
             if (operation === 'create') address = scopeAddress(payload, resource);
             else if (operation === 'read') address = readAddress(payload, resource);
+            else if (payload.upsert !== true && resource === 'object' && payload.storage === 'system' &&
+                payload.database === 'awareness' &&
+                (typeof payload.array === 'string' ? payload.array : payload.array?.name) === 'objects')
+                address = scopeAddress(payload, resource);
             else {
                 if (payload.upsert === true)
                     throw new Error('Awareness discovery requires a resolved upsert outcome');
