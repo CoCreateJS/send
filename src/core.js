@@ -194,7 +194,9 @@ export function createSend(environment) {
     }
 
     function resolvedDestination(payload, client, workerId = client.workerId) {
-        const resolved = { ...payload, server: client.serverId, worker: workerId ?? 0 };
+        const resolved = { ...payload, server: client.serverId };
+        if (workerId === undefined) delete resolved.worker;
+        else resolved.worker = workerId;
         if (client.clusterId == null) delete resolved.cluster;
         else resolved.cluster = client.clusterId;
         return resolved;
@@ -263,7 +265,11 @@ export function createSend(environment) {
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
             Number(payload.worker) === Number(localWorker);
-        if (receivedFromPeer && resolvedWorker && payload.request !== true) return;
+        const resolvedServer = payload.worker === undefined && payload.server !== undefined &&
+            !Array.isArray(payload.server) &&
+            (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
+            payload.server === environment.id;
+        if (receivedFromPeer && (resolvedWorker || resolvedServer) && payload.request !== true) return;
 
         payload = {
             ...payload,
@@ -279,21 +285,21 @@ export function createSend(environment) {
         const sourceServerId = receivedFromPeer ? incomingServerId : environment.id;
         const sourceWorkerId = Number(receivedFromPeer ? incomingWorkerId ?? 0 : localWorker);
         const addServerDestination = (serverId, clusterId, workerId) => {
-            if (workerId == null) return;
-            workerId = Number(workerId);
-            if (serverId == null || !Number.isSafeInteger(workerId) ||
+            const hasWorker = workerId !== undefined && workerId !== null;
+            if (hasWorker) workerId = Number(workerId);
+            if (serverId == null || (hasWorker && !Number.isSafeInteger(workerId)) ||
                 !matchesTarget(payload.cluster, clusterId) ||
                 !matchesTarget(payload.server, serverId) ||
-                !matchesTarget(payload.worker, workerId, true)) return;
-            if ((String(serverId) === String(environment.id) && workerId === Number(localWorker)) ||
-                (receivedFromPeer && String(serverId) === String(sourceServerId) && workerId === sourceWorkerId)) return;
-            const key = JSON.stringify([clusterId ?? null, String(serverId), workerId]);
+                !matchesTarget(payload.worker, hasWorker ? workerId : undefined, true)) return;
+            const resolvedWorkerId = workerId ?? 0;
+            if ((String(serverId) === String(environment.id) && resolvedWorkerId === Number(localWorker)) ||
+                (receivedFromPeer && String(serverId) === String(sourceServerId) && resolvedWorkerId === sourceWorkerId)) return;
+            const key = JSON.stringify([clusterId ?? null, String(serverId), resolvedWorkerId]);
             if (!serverDestinations.has(key)) serverDestinations.set(key, {
                 clientId: serverId,
                 serverId,
                 clusterId,
-                workerId,
-                workers: [workerId],
+                workerId: hasWorker ? workerId : undefined,
                 type: 'server',
                 nativeHolder: true,
             });
