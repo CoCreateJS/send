@@ -346,6 +346,56 @@ test('Awareness recipients are delivered directly without worker expansion', asy
     assert.deepEqual(sent[0], ['local', [socket], { organizationId: 'tenant-a', awareness: ['sprout-a'], execute: 'db.object.update', clusterId: 'cluster-a', serverId: 'server-a', workerId: 1, cluster: 'cluster-a', server: 'server-a', worker: 1 }]);
 });
 
+test('caller collection metadata cannot redirect native discovery and worker zero stays explicit', async () => {
+    const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 }, { workerId: 0 });
+    environment.id = 42;
+    const queries = [];
+    environment.db.execute = async request => {
+        queries.push(request);
+        if (request.array === 'objects') return { success: true, object: [{
+            storage: 'dev', database: 'app', array: 'contacts',
+            serverId: 'server-b', clusterId: 'cluster-b', workerId: 2
+        }] };
+        return { success: true, object: [] };
+    };
+
+    await send.getAwareness({ organizationId: 'org', storage: 'dev', database: 'app',
+        array: 'contacts', object: 'contact-1', awarenessCollection: 'clients' });
+    await send({
+        organizationId: 'org', storage: 'dev', database: 'app', array: 'contacts',
+        execute: 'db.object.update', $update: [{ uuid: 'contact-1', active: true }],
+        awarenessCollection: 'clients'
+    });
+
+    const nativeQueries = queries.filter(request => request.array === 'objects');
+    const clientQuery = queries.find(request => request.array === 'clients');
+    assert.equal(nativeQueries.length, 2);
+    assert.deepEqual(nativeQueries[0].filter.query, {
+        storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1'
+    });
+    assert.deepEqual(nativeQueries[1].filter.query, {
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] }
+    });
+    assert.ok(clientQuery);
+    assert.deepEqual(clientQuery.filter.query, {
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] },
+        clusterId: 'cluster-a', serverId: '42', workerId: 0
+    });
+    assert.deepEqual(sent.map(([, payload]) => [payload.server, payload.worker]), [['server-b', 2]]);
+});
+
+test('missing process worker identity does not discover worker-zero subscriptions', async () => {
+    const { send, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
+    environment.workerId = undefined;
+    const queries = [];
+    environment.db.execute = async request => { queries.push(request); return { success: true, object: [] }; };
+
+    await send({ organizationId: 'org', storage: 'dev', database: 'app', array: 'contacts',
+        execute: 'db.object.update', $update: [{ uuid: 'contact-1' }] });
+
+    assert.deepEqual(queries.map(request => request.array), ['objects']);
+});
+
 test('nonempty Awareness is exclusive and empty holder results do not add membership destinations', async () => {
     const { send, sent, environment } = fixture({ clientId: 'unused', serverId: 'unused', workerId: 0 });
     const queries = [];

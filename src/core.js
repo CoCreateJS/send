@@ -10,7 +10,6 @@ export function createSend(environment) {
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
     const addressKeys = ['storage', 'database', 'array', 'object'];
     const holderKeys = ['clusterId', 'serverId', 'workerId'];
-    const awarenessCollections = new Set(['objects', 'clients']);
     const scopeDimensions = {
         storage: [], database: ['storage'], array: ['storage', 'database'],
         object: ['storage', 'database', 'array']
@@ -45,11 +44,9 @@ export function createSend(environment) {
         if (ids.length) address.object = { $in: ids };
         return address;
     }
-    async function getAwareness(payload = {}) {
+    async function queryAwareness(payload, collection) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload))
             throw new TypeError('Awareness payload must be an object');
-        const collection = payload.awarenessCollection ?? 'objects';
-        if (!awarenessCollections.has(collection)) throw new TypeError(`Unsupported Awareness collection: ${collection}`);
 
         let address;
         const match = dbOperation(payload);
@@ -79,10 +76,12 @@ export function createSend(environment) {
         const query = Object.fromEntries(addressKeys.map(key => [key,
             Object.hasOwn(address, key) ? address[key] : { $exists: false }
         ]));
+        if (collection === 'clients' && payload.execute !== undefined &&
+            (environment.id == null || environment.workerId == null)) return [];
         const holder = payload.execute === undefined ? payload : collection === 'clients' ? {
             clusterId: environment.clusterId ?? { $exists: false },
-            serverId: environment.id,
-            workerId: environment.workerId ?? 0
+            serverId: String(environment.id),
+            workerId: environment.workerId
         } : undefined;
         if (holder)
             for (const key of holderKeys)
@@ -101,6 +100,9 @@ export function createSend(environment) {
             throw error;
         }
         return Array.isArray(result.object) ? result.object : [];
+    }
+    async function getAwareness(payload = {}) {
+        return queryAwareness(payload, 'objects');
     }
     const matchesTarget = (target, value, numeric = false) => {
         if (target === undefined) return true;
@@ -162,10 +164,7 @@ export function createSend(environment) {
 
         let clients;
         if (logicalSubscriptions) {
-            const records = environment.id == null ? [] : await getAwareness({
-                ...payload,
-                awarenessCollection: 'clients'
-            });
+            const records = await queryAwareness(payload, 'clients');
             const byClient = new Map();
             for (const record of records)
                 if (record.clientId && !byClient.has(record.clientId)) byClient.set(record.clientId, record);
@@ -190,10 +189,10 @@ export function createSend(environment) {
             }, { send: false });
             origin.push(...(result.object || []));
         }
-        const local = origin.find(client => client.serverId === environment.id &&
+        const local = environment.workerId == null ? undefined : origin.find(client => client.serverId === environment.id &&
             (client.workerId != null
-                ? Number(client.workerId) === Number(environment.workerId ?? 0)
-                : client.workers?.includes(environment.workerId ?? 0)));
+                ? Number(client.workerId) === Number(environment.workerId)
+                : client.workers?.includes(environment.workerId)));
         const selected = local || origin[0];
         const recipients = clients.filter(client => client.clientId !== clientId);
         if (selected) recipients.unshift(selected);
@@ -221,8 +220,8 @@ export function createSend(environment) {
 
     async function sendToClient(client, payload) {
         payload = transportPayload(payload);
-        if (client.serverId === environment.id &&
-            Number(client.workerId ?? 0) === Number(environment.workerId ?? 0)) {
+        if (client.serverId === environment.id && environment.workerId != null &&
+            Number(client.workerId ?? 0) === Number(environment.workerId)) {
             const sockets = environment.socket.organizations
                 .get(payload.organizationId)?.clients.get(client.clientId);
             if (sockets) {
@@ -272,7 +271,7 @@ export function createSend(environment) {
 
         const incomingServerId = payload.serverId;
         const incomingWorkerId = payload.workerId;
-        const localWorker = environment.workerId ?? 0;
+        const localWorker = environment.workerId;
         const receivedFromPeer = environment.id != null && incomingServerId != null &&
             (String(incomingServerId) !== String(environment.id) ||
                 Number(incomingWorkerId ?? 0) !== Number(localWorker));
