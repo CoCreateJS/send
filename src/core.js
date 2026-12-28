@@ -10,6 +10,7 @@ export function createSend(environment) {
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
     const addressKeys = ['storage', 'database', 'array', 'object'];
     const holderKeys = ['clusterId', 'serverId', 'workerId'];
+    const awarenessCollections = new Set(['objects', 'clients']);
     const scopeDimensions = {
         storage: [], database: ['storage'], array: ['storage', 'database'],
         object: ['storage', 'database', 'array']
@@ -47,6 +48,8 @@ export function createSend(environment) {
     async function getAwareness(payload = {}) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload))
             throw new TypeError('Awareness payload must be an object');
+        const collection = payload.awarenessCollection ?? 'objects';
+        if (!awarenessCollections.has(collection)) throw new TypeError(`Unsupported Awareness collection: ${collection}`);
 
         let address;
         const match = dbOperation(payload);
@@ -76,15 +79,20 @@ export function createSend(environment) {
         const query = Object.fromEntries(addressKeys.map(key => [key,
             Object.hasOwn(address, key) ? address[key] : { $exists: false }
         ]));
-        if (payload.execute === undefined)
+        const holder = payload.execute === undefined ? payload : collection === 'clients' ? {
+            clusterId: environment.clusterId ?? { $exists: false },
+            serverId: environment.id,
+            workerId: environment.workerId ?? 0
+        } : undefined;
+        if (holder)
             for (const key of holderKeys)
-                if (Object.hasOwn(payload, key) && payload[key] !== undefined) query[key] = payload[key];
+                if (Object.hasOwn(holder, key) && holder[key] !== undefined) query[key] = holder[key];
 
         const result = await environment.db.execute({
             execute: 'db.object.read',
             organizationId: payload.organizationId,
             ...(payload.host === undefined ? {} : { host: payload.host }),
-            storage: 'system', database: 'awareness', array: 'objects',
+            storage: 'system', database: 'awareness', array: collection,
             filter: { query, limit: 0 }
         }, { send: false });
         if (!result?.success) {
@@ -101,12 +109,11 @@ export function createSend(environment) {
             : String(candidate) === String(value);
         return Array.isArray(target) ? target.length === 0 || target.some(matches) : matches(target);
     }
-    async function getClients(payload) {
+    async function getClients(payload, { skipNativeHolders = false } = {}) {
         const {
             organizationId,
             clientId,
             broadcast,
-            awareness,
             cluster: clusterTarget,
             server: serverTarget,
             worker: workerTarget,
@@ -115,17 +122,17 @@ export function createSend(environment) {
 
         const query = {};
         let group;
-        const nativeHolders = broadcast === false || (!awareness?.length && !dbOperation(payload))
+        const match = dbOperation(payload);
+        const mutation = match && match[2] !== 'read';
+        const nativeHolders = broadcast === false || skipNativeHolders || !match
             ? [] : await getAwareness(payload);
+        let logicalSubscriptions = false;
 
         if (broadcast === false) {
             if (!clientId) return { clients: [], nativeHolders };
             Object.assign(query, { active: true, clientId });
-        } else if (awareness?.length) {
-            query.resourceId = { $in: awareness };
-            query.serverId = environment.id;
-            query.workerId = environment.workerId ?? 0;
-            group = { key: 'clientId', limit: 1 };
+        } else if (mutation) {
+            logicalSubscriptions = true;
         } else {
             query.active = true;
             if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) {
@@ -153,22 +160,26 @@ export function createSend(environment) {
             }
         }
 
-        const result = await environment.db.execute({
-            execute: 'db.object.read',
-            organizationId,
-            ...(broadcast !== false && awareness?.length
-                ? { storage: 'system', database: 'awareness' }
-                : {}),
-            array: 'clients',
-            filter: {
-                query,
-                ...(group ? { group } : {}),
-                limit: 0
-            }
-        }, { send: false });
-
-        const clients = result.object || [];
-        if (!clientId) return { clients, nativeHolders };
+        let clients;
+        if (logicalSubscriptions) {
+            const records = environment.id == null ? [] : await getAwareness({
+                ...payload,
+                awarenessCollection: 'clients'
+            });
+            const byClient = new Map();
+            for (const record of records)
+                if (record.clientId && !byClient.has(record.clientId)) byClient.set(record.clientId, record);
+            clients = [...byClient.values()];
+        } else {
+            const result = await environment.db.execute({
+                execute: 'db.object.read',
+                organizationId,
+                array: 'clients',
+                filter: { query, ...(group ? { group } : {}), limit: 0 }
+            }, { send: false });
+            clients = result.object || [];
+        }
+        if (!clientId) return { clients, nativeHolders, logicalSubscriptions };
 
         // The originating logical client receives one acknowledgement regardless of fan-out.
         const origin = clients.filter(client => client.clientId === clientId);
@@ -180,15 +191,17 @@ export function createSend(environment) {
             origin.push(...(result.object || []));
         }
         const local = origin.find(client => client.serverId === environment.id &&
-            client.workers?.includes(environment.workerId ?? 0));
+            (client.workerId != null
+                ? Number(client.workerId) === Number(environment.workerId ?? 0)
+                : client.workers?.includes(environment.workerId ?? 0)));
         const selected = local || origin[0];
         const recipients = clients.filter(client => client.clientId !== clientId);
         if (selected) recipients.unshift(selected);
-        return { clients: recipients, nativeHolders };
+        return { clients: recipients, nativeHolders, logicalSubscriptions };
     }
 
     function transportPayload(payload) {
-        if ((!payload.awareness?.length && !dbOperation(payload)) || !Array.isArray(payload.object)) return payload;
+        if (!dbOperation(payload) || !Array.isArray(payload.object)) return payload;
         return {
             ...payload,
             object: payload.object.map(object => object && typeof object === 'object'
@@ -264,7 +277,7 @@ export function createSend(environment) {
             (String(incomingServerId) !== String(environment.id) ||
                 Number(incomingWorkerId ?? 0) !== Number(localWorker));
         const hierarchical = payload.broadcast !== false && payload.request !== true &&
-            !payload.awareness?.length && !dbOperation(payload) && !specified(payload.client);
+            !dbOperation(payload) && !specified(payload.client);
         const resolvedWorker = payload.worker !== undefined && !Array.isArray(payload.worker) &&
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
@@ -273,7 +286,11 @@ export function createSend(environment) {
             !Array.isArray(payload.server) &&
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             payload.server === environment.id;
-        if (receivedFromPeer && (resolvedWorker || resolvedServer) && payload.request !== true) return;
+        const terminalNativeDelivery = receivedFromPeer && (resolvedWorker || resolvedServer) && payload.request !== true;
+        const [, , operation] = dbOperation(payload) ?? [];
+        const terminalLogicalDelivery = terminalNativeDelivery && payload.broadcast !== false &&
+            operation !== undefined && operation !== 'read';
+        if (terminalNativeDelivery && !terminalLogicalDelivery) return;
 
         payload = {
             ...payload,
@@ -282,7 +299,7 @@ export function createSend(environment) {
             workerId: environment.workerId
         };
 
-        const discovered = await getClients(payload);
+        const discovered = await getClients(payload, { skipNativeHolders: terminalLogicalDelivery });
         const logicalClients = discovered.clients;
         const nativeHolders = discovered.nativeHolders;
         const serverDestinations = new Map();
@@ -325,7 +342,7 @@ export function createSend(environment) {
                 else delivery.catch(console.error);
                 continue;
             }
-            if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
+            if (discovered.logicalSubscriptions && client.workerId != null) {
                 const delivery = sendToClient(client, resolvedDestination(payload, client));
                 if (payload.request === true) requests.push(delivery);
                 else delivery.catch(console.error);
