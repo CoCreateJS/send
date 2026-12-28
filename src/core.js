@@ -8,6 +8,88 @@ export function createSend(environment) {
     const targets = target => !specified(target) ? undefined
         : Array.isArray(target) ? target : [target];
     const predicate = target => Array.isArray(target) ? { $in: target } : target;
+    const addressKeys = ['storage', 'database', 'array', 'object'];
+    const holderKeys = ['clusterId', 'serverId', 'workerId'];
+    const scopeDimensions = {
+        storage: [], database: ['storage'], array: ['storage', 'database'],
+        object: ['storage', 'database', 'array']
+    };
+    const dbOperation = payload => /^db\.(storage|database|array|object)\.(create|read|update|delete)$/.exec(payload?.execute ?? '');
+    const idsFrom = value => {
+        const records = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : [];
+        return [...new Set(records.map(record => record?.uuid).filter(uuid => typeof uuid === 'string' && uuid))];
+    };
+    function scopeAddress(payload, resource) {
+        const address = {};
+        for (const key of scopeDimensions[resource]) {
+            const value = key === 'array' && typeof payload.array === 'object'
+                ? payload.array?.name : payload[key];
+            if (value !== undefined) address[key] = value;
+        }
+        return address;
+    }
+    function readAddress(payload, resource) {
+        const address = scopeAddress(payload, resource);
+        if (resource !== 'object') {
+            const value = payload[resource];
+            const name = typeof value === 'string' ? value : value?.name;
+            if (typeof name === 'string' && name) return { ...address, [resource]: name };
+        }
+        const filter = payload.filter?.query?.uuid;
+        const filterIds = typeof filter === 'string' ? [filter]
+            : typeof filter?.$eq === 'string' ? [filter.$eq]
+                : Array.isArray(filter?.$in) ? filter.$in : [];
+        const ids = [...new Set([...idsFrom(payload[resource]), ...filterIds]
+            .filter(uuid => typeof uuid === 'string' && uuid))];
+        if (ids.length) address.object = { $in: ids };
+        return address;
+    }
+    async function getAwareness(payload = {}) {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+            throw new TypeError('Awareness payload must be an object');
+
+        let address;
+        const match = dbOperation(payload);
+        if (payload.execute !== undefined) {
+            if (!match) return [];
+            const [, resource, operation] = match;
+            if (operation === 'create') address = scopeAddress(payload, resource);
+            else if (operation === 'read') address = readAddress(payload, resource);
+            else {
+                if (payload.upsert === true)
+                    throw new Error('Awareness discovery requires a resolved upsert outcome');
+                const records = operation === 'update' ? payload.$update ?? payload.object : payload.object;
+                const ids = idsFrom(records);
+                if (!ids.length) return [];
+                address = { ...scopeAddress(payload, resource), object: { $in: ids } };
+            }
+        } else {
+            address = Object.fromEntries(addressKeys
+                .filter(key => Object.hasOwn(payload, key) && payload[key] !== undefined)
+                .map(key => [key, payload[key]]));
+        }
+
+        const query = Object.fromEntries(addressKeys.map(key => [key,
+            Object.hasOwn(address, key) ? address[key] : { $exists: false }
+        ]));
+        if (payload.execute === undefined)
+            for (const key of holderKeys)
+                if (Object.hasOwn(payload, key) && payload[key] !== undefined) query[key] = payload[key];
+
+        const result = await environment.db.execute({
+            execute: 'db.object.read',
+            organizationId: payload.organizationId,
+            ...(payload.host === undefined ? {} : { host: payload.host }),
+            storage: 'system', database: 'awareness', array: 'objects',
+            filter: { query, limit: 0 }
+        }, { send: false });
+        if (!result?.success) {
+            const error = new Error(result?.error?.join?.(', ') || 'Awareness query failed');
+            error.result = result;
+            throw error;
+        }
+        return Array.isArray(result.object) ? result.object : [];
+    }
     const matchesTarget = (target, value, numeric = false) => {
         if (target === undefined) return true;
         const matches = candidate => numeric
@@ -29,7 +111,8 @@ export function createSend(environment) {
 
         const query = {};
         let group;
-        let nativeHolders = [];
+        const nativeHolders = broadcast === false || (!awareness?.length && !dbOperation(payload))
+            ? [] : await getAwareness(payload);
 
         if (broadcast === false) {
             if (!clientId) return { clients: [], nativeHolders };
@@ -39,19 +122,6 @@ export function createSend(environment) {
             query.serverId = environment.id;
             query.workerId = environment.workerId ?? 0;
             group = { key: 'clientId', limit: 1 };
-
-            const result = await environment.db.execute({
-                execute: 'db.object.read',
-                organizationId,
-                storage: 'system',
-                database: 'awareness',
-                array: 'objects',
-                filter: {
-                    query: { resourceId: { $in: awareness } },
-                    limit: 0
-                }
-            }, { send: false });
-            nativeHolders = result.object || [];
         } else {
             query.active = true;
             if (![clusterTarget, serverTarget, workerTarget, clientTarget].some(specified)) {
@@ -114,7 +184,7 @@ export function createSend(environment) {
     }
 
     function transportPayload(payload) {
-        if (!payload.awareness?.length || !Array.isArray(payload.object)) return payload;
+        if ((!payload.awareness?.length && !dbOperation(payload)) || !Array.isArray(payload.object)) return payload;
         return {
             ...payload,
             object: payload.object.map(object => object && typeof object === 'object'
@@ -176,7 +246,7 @@ export function createSend(environment) {
         return environment.socket.client.send(payload);
     }
 
-    return async function send(payload) {
+    async function send(payload) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
             throw new TypeError('Send payload must be an object.');
         }
@@ -188,7 +258,7 @@ export function createSend(environment) {
             (String(incomingServerId) !== String(environment.id) ||
                 Number(incomingWorkerId ?? 0) !== Number(localWorker));
         const hierarchical = payload.broadcast !== false && payload.request !== true &&
-            !payload.awareness?.length && !specified(payload.client);
+            !payload.awareness?.length && !dbOperation(payload) && !specified(payload.client);
         const resolvedWorker = payload.worker !== undefined && !Array.isArray(payload.worker) &&
             (!Array.isArray(payload.cluster) && (!specified(payload.cluster) || payload.cluster === environment.clusterId)) &&
             (!Array.isArray(payload.server) && (!specified(payload.server) || payload.server === environment.id)) &&
@@ -209,7 +279,8 @@ export function createSend(environment) {
         const sourceServerId = receivedFromPeer ? incomingServerId : environment.id;
         const sourceWorkerId = Number(receivedFromPeer ? incomingWorkerId ?? 0 : localWorker);
         const addServerDestination = (serverId, clusterId, workerId) => {
-            workerId = Number(workerId ?? 0);
+            if (workerId == null) return;
+            workerId = Number(workerId);
             if (serverId == null || !Number.isSafeInteger(workerId) ||
                 !matchesTarget(payload.cluster, clusterId) ||
                 !matchesTarget(payload.server, serverId) ||
@@ -224,10 +295,10 @@ export function createSend(environment) {
                 workerId,
                 workers: [workerId],
                 type: 'server',
+                nativeHolder: true,
             });
         };
         for (const holder of nativeHolders) {
-            if (!payload.awareness.includes(holder.resourceId)) continue;
             addServerDestination(holder.serverId, holder.clusterId, holder.workerId);
         }
         const clients = [...logicalClients, ...serverDestinations.values()];
@@ -238,6 +309,12 @@ export function createSend(environment) {
         const clusters = new Set();
         const servers = new Set();
         for (const client of clients) {
+            if (client.nativeHolder) {
+                const delivery = sendToClient(client, resolvedDestination(payload, client));
+                if (payload.request === true) requests.push(delivery);
+                else delivery.catch(console.error);
+                continue;
+            }
             if (payload.broadcast !== false && payload.awareness?.length && client.workerId != null) {
                 const delivery = sendToClient(client, resolvedDestination(payload, client));
                 if (payload.request === true) requests.push(delivery);
@@ -287,4 +364,6 @@ export function createSend(environment) {
             return results.length === 1 ? results[0] : results;
         }
     };
+    send.getAwareness = getAwareness;
+    return send;
 }
