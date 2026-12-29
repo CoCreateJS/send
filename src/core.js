@@ -44,7 +44,7 @@ export function createSend(environment) {
         if (ids.length) address.object = { $in: ids };
         return address;
     }
-    async function queryAwareness(payload, collection) {
+    async function queryAwareness(payload, logicalClients = false) {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload))
             throw new TypeError('Awareness payload must be an object');
 
@@ -76,9 +76,10 @@ export function createSend(environment) {
         const query = Object.fromEntries(addressKeys.map(key => [key,
             Object.hasOwn(address, key) ? address[key] : { $exists: false }
         ]));
-        if (collection === 'clients' && payload.execute !== undefined &&
+        query.clientId = logicalClients ? { $exists: true } : { $exists: false };
+        if (logicalClients && payload.execute !== undefined &&
             (environment.id == null || environment.workerId == null)) return [];
-        const holder = payload.execute === undefined ? payload : collection === 'clients' ? {
+        const holder = payload.execute === undefined ? payload : logicalClients ? {
             clusterId: environment.clusterId ?? { $exists: false },
             serverId: String(environment.id),
             workerId: environment.workerId
@@ -91,7 +92,7 @@ export function createSend(environment) {
             execute: 'db.object.read',
             organizationId: payload.organizationId,
             ...(payload.host === undefined ? {} : { host: payload.host }),
-            storage: 'system', database: 'awareness', array: collection,
+            storage: 'system', database: 'awareness', array: 'objects',
             filter: { query, limit: 0 }
         }, { send: false });
         if (!result?.success) {
@@ -102,7 +103,7 @@ export function createSend(environment) {
         return Array.isArray(result.object) ? result.object : [];
     }
     async function getAwareness(payload = {}) {
-        return queryAwareness(payload, 'objects');
+        return queryAwareness(payload);
     }
     const matchesTarget = (target, value, numeric = false) => {
         if (target === undefined) return true;
@@ -164,7 +165,7 @@ export function createSend(environment) {
 
         let clients;
         if (logicalSubscriptions) {
-            const records = await queryAwareness(payload, 'clients');
+            const records = await queryAwareness(payload, true);
             const byClient = new Map();
             for (const record of records)
                 if (record.clientId && !byClient.has(record.clientId)) byClient.set(record.clientId, record);

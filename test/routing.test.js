@@ -288,7 +288,10 @@ test('resolved destinations are terminal across servers with overlapping worker 
         let lookups = 0;
         destination.environment.db.execute = async request => {
             lookups++;
-            assert.equal(request.array, 'clients');
+            assert.equal(request.storage, 'system');
+            assert.equal(request.database, 'awareness');
+            assert.equal(request.array, 'objects');
+            assert.deepEqual(request.filter.query.clientId, { $exists: true });
             return { success: true, object: [] };
         };
         await destination.send(payload);
@@ -331,12 +334,12 @@ test('Awareness recipients are delivered directly without worker expansion', asy
         ['browser-b', new Map([['socket-b', socket]])]
     ]) });
     environment.db.execute = async request => {
-        if (request.array === 'objects') {
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === false) {
             discovery = request;
             return { success: true, object: [{ storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1',
                 serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }] };
         }
-        if (request.array === 'clients') {
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === true) {
             logicalDiscovery = request;
             return { success: true, object: [{
                 storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1',
@@ -353,12 +356,13 @@ test('Awareness recipients are delivered directly without worker expansion', asy
     assert.equal(discovery.database, 'awareness');
     assert.equal(discovery.array, 'objects');
     assert.deepEqual(discovery.filter.query, {
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] },
+        clientId: { $exists: false }
     });
-    assert.equal(logicalDiscovery.array, 'clients');
+    assert.equal(logicalDiscovery.array, 'objects');
     assert.deepEqual(logicalDiscovery.filter.query, {
         storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] },
-        clusterId: 'cluster-a', serverId: 'server-a', workerId: 1
+        clientId: { $exists: true }, clusterId: 'cluster-a', serverId: 'server-a', workerId: 1
     });
     assert.deepEqual(sent[0], ['local', [socket], {
         organizationId: 'tenant-a', ...updateObjects('contact-1'),
@@ -388,19 +392,19 @@ test('caller collection metadata cannot redirect native discovery and worker zer
         awarenessCollection: 'clients'
     });
 
-    const nativeQueries = queries.filter(request => request.array === 'objects');
-    const clientQuery = queries.find(request => request.array === 'clients');
+    const nativeQueries = queries.filter(request => request.array === 'objects' && request.filter.query.clientId?.$exists === false);
+    const clientQuery = queries.find(request => request.array === 'objects' && request.filter.query.clientId?.$exists === true);
     assert.equal(nativeQueries.length, 2);
     assert.deepEqual(nativeQueries[0].filter.query, {
-        storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1'
+        storage: 'dev', database: 'app', array: 'contacts', object: 'contact-1', clientId: { $exists: false }
     });
     assert.deepEqual(nativeQueries[1].filter.query, {
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] }, clientId: { $exists: false }
     });
     assert.ok(clientQuery);
     assert.deepEqual(clientQuery.filter.query, {
         storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['contact-1'] },
-        clusterId: 'cluster-a', serverId: '42', workerId: 0
+        clientId: { $exists: true }, clusterId: 'cluster-a', serverId: '42', workerId: 0
     });
     assert.deepEqual(sent.map(([, payload]) => [payload.server, payload.worker]), [['server-b', 2]]);
 });
@@ -428,6 +432,7 @@ test('public Awareness discovery uses exact canonical addresses at every support
         const query = Object.fromEntries(['storage', 'database', 'array', 'object'].map(key => [
             key, Object.hasOwn(address, key) ? address[key] : { $exists: false }
         ]));
+        query.clientId = { $exists: false };
         assert.deepEqual(result, [query]);
     }
 
@@ -444,6 +449,7 @@ test('public Awareness discovery uses exact canonical addresses at every support
         assert.equal(Object.hasOwn(request.filter.query, 'serverId'), false);
         assert.equal(Object.hasOwn(request.filter.query, 'clusterId'), false);
         assert.equal(Object.hasOwn(request.filter.query, 'workerId'), false);
+        assert.deepEqual(request.filter.query.clientId, { $exists: false });
     }
 });
 
@@ -464,13 +470,14 @@ test('public Awareness discovery applies explicit holder filters without broaden
     assert.equal(Object.hasOwn(queries[0].filter.query, 'serverId'), false);
     assert.equal(Object.hasOwn(queries[0].filter.query, 'clusterId'), false);
     assert.equal(Object.hasOwn(queries[0].filter.query, 'workerId'), false);
+    assert.deepEqual(queries[0].filter.query.clientId, { $exists: false });
     assert.deepEqual(queries[1].filter.query, {
         storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false },
-        clusterId: 'cluster-b', serverId: 'server-b', workerId: 0
+        clusterId: 'cluster-b', serverId: 'server-b', workerId: 0, clientId: { $exists: false }
     });
     assert.deepEqual(queries[2].filter.query, {
         storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false },
-        workerId: { $exists: false }
+        workerId: { $exists: false }, clientId: { $exists: false }
     });
 });
 
@@ -488,34 +495,40 @@ test('Awareness discovery interprets resolved CRUD outcomes and Awareness object
     };
 
     assert.deepEqual(await discover({ execute: 'db.storage.create' }), [{
-        storage: { $exists: false }, database: { $exists: false }, array: { $exists: false }, object: { $exists: false }
+        storage: { $exists: false }, database: { $exists: false }, array: { $exists: false },
+        object: { $exists: false }, clientId: { $exists: false }
     }]);
     assert.deepEqual(await discover({ execute: 'db.database.create', storage: 'dev' }), [{
-        storage: 'dev', database: { $exists: false }, array: { $exists: false }, object: { $exists: false }
+        storage: 'dev', database: { $exists: false }, array: { $exists: false }, object: { $exists: false },
+        clientId: { $exists: false }
     }]);
     assert.deepEqual(await discover({ execute: 'db.array.create', storage: 'dev', database: 'app' }), [{
-        storage: 'dev', database: 'app', array: { $exists: false }, object: { $exists: false }
+        storage: 'dev', database: 'app', array: { $exists: false }, object: { $exists: false },
+        clientId: { $exists: false }
     }]);
     assert.deepEqual(await discover({ execute: 'db.object.create', storage: 'dev', database: 'app', array: 'contacts',
         object: [{ uuid: 'create-a' }, { uuid: 'create-b' }] }), [{
-        storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $exists: false }, clientId: { $exists: false }
     }]);
 
     assert.deepEqual(await discover({ execute: 'db.object.update', storage: 'dev', database: 'app', array: 'contacts',
         object: [{ uuid: 'accepted-a' }, { uuid: 'accepted-b' }, { uuid: 'rejected-c' }],
         $update: [{ uuid: 'accepted-a' }, { uuid: 'accepted-b' }] }), [{
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['accepted-a', 'accepted-b'] }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['accepted-a', 'accepted-b'] },
+        clientId: { $exists: false }
     }]);
     assert.deepEqual(await discover({ execute: 'db.object.delete', storage: 'dev', database: 'app', array: 'contacts',
         object: [{ uuid: 'delete-a' }, { uuid: 'delete-b' }] }), [{
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['delete-a', 'delete-b'] }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['delete-a', 'delete-b'] },
+        clientId: { $exists: false }
     }]);
 
     for (const execute of ['db.object.create', 'db.object.update', 'db.object.delete']) {
         const query = (await discover({ execute, storage: 'system', database: 'awareness', array: 'objects',
             object: { uuid: 'registration-leaf' } }))[0];
         assert.deepEqual(query, {
-            storage: 'system', database: 'awareness', array: 'objects', object: { $exists: false }
+            storage: 'system', database: 'awareness', array: 'objects', object: { $exists: false },
+            clientId: { $exists: false }
         });
     }
 
@@ -566,7 +579,7 @@ test('canonical resource discovery is exclusive and empty holder results add no 
 
     assert.equal(queries.length, 2);
     assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
-    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'objects']));
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['objects']));
     assert.equal(sent.length, 0);
 });
 
@@ -632,7 +645,7 @@ test('Awareness discovery groups repeated native registrations without querying 
     await send({ organizationId: 'org', ...updateObjects('contact-1', 'contact-2') });
 
     assert.equal(queries.length, 2);
-    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['clients', 'objects']));
+    assert.deepEqual(new Set(queries.map(request => request.array)), new Set(['objects']));
     assert.ok(queries.every(request => request.storage === 'system' && request.database === 'awareness'));
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8002', 2],
@@ -679,10 +692,10 @@ test('multiple logical clients stay individually notified and native holders rou
         ['browser-two', new Map([['socket-two', { id: 'socket-two' }]])]
     ]) });
     environment.db.execute = async request => {
-        if (request.array === 'objects') return { success: true, object: [
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === false) return { success: true, object: [
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', serverId: 'server-a', clusterId: 'cluster-a', workerId: 2 }
         ] };
-        if (request.array === 'clients') return { success: true, object: [
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === true) return { success: true, object: [
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'browser-one', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-b', clientId: 'browser-one', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'browser-two', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
@@ -707,8 +720,8 @@ test('originating client acknowledgement remains a narrow exception to Awareness
     const queries = [];
     environment.db.execute = async request => {
         queries.push(request);
-        if (request.array === 'objects') return { success: true, object: [] };
-        if (request.array === 'clients') return { success: true, object: [
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === false) return { success: true, object: [] };
+        if (request.array === 'objects' && request.filter.query.clientId?.$exists === true) return { success: true, object: [
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'other-client', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 },
             { storage: 'dev', database: 'app', array: 'contacts', object: 'leaf-a', clientId: 'origin-client', serverId: 'server-a', clusterId: 'cluster-a', workerId: 1 }
         ] };
@@ -720,9 +733,11 @@ test('originating client acknowledgement remains a narrow exception to Awareness
 
     assert.equal(queries.length, 2);
     assert.deepEqual(queries[0].filter.query, {
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['leaf-a'] }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ['leaf-a'] },
+        clientId: { $exists: false }
     });
-    assert.equal(queries[1].array, 'clients');
+    assert.equal(queries[1].array, 'objects');
+    assert.deepEqual(queries[1].filter.query.clientId, { $exists: true });
     assert.deepEqual(notifications.map(({ sockets }) => sockets[0].id), ['origin-socket', 'other-socket']);
 });
 
@@ -773,7 +788,8 @@ test('native Awareness holders use compound destination grouping without local m
     assert.equal(queries.length, 2);
     const holderQuery = queries.find(request => request.array === 'objects');
     assert.deepEqual(holderQuery.filter.query, {
-        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ids }
+        storage: 'dev', database: 'app', array: 'contacts', object: { $in: ids },
+        clientId: { $exists: false }
     });
     assert.deepEqual(sent.map(([, payload]) => [payload.host, payload.worker]), [
         ['localhost:8002', 2],
